@@ -20,6 +20,7 @@ ironrdp-core = "0.3.1"
 ironrdp-egfx = "0.6.0"
 ironrdp-tls = { version = "0.3.2", features = ["rustls"] }
 ironrdp-tokio = { version = "0.14.0", features = ["reqwest"] }
+roxmltree = "0.21.3"
 russh = "0.67.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -28,6 +29,7 @@ tauri = { version = "2.13.1", features = [] }
 tokio = { version = "1.55.0", features = ["net", "io-util", "process", "time", "sync", "macros", "rt", "fs"] }
 uuid = { version = "1.30.0", features = ["v4"] }
 zeroize = "1.9.2"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [profile.dev.package."*"]
 opt-level = 2

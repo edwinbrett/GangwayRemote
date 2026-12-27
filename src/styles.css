@@ -99,6 +99,13 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 .segments legend { padding: 0 0 4px; }
 .segments label, dialog label.check { flex-direction: row; align-items: center; gap: 6px; }
 .fingerprint { padding: 8px; border-radius: 5px; background: var(--panel); overflow-wrap: anywhere; user-select: text; }
+.found { max-height: 220px; margin: 0; padding: 4px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; list-style: none; }
+.found li { display: flex; gap: 8px; padding: 3px 6px; }
+.found .kind { flex: none; width: 27px; padding-top: 2px; font-size: 10px; font-weight: 600; color: var(--muted); }
+.found .name { flex: 1; }
+.found .name, .found .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.findings { overflow-wrap: anywhere; }
+.findings ul { margin: 4px 0 0; padding-left: 18px; }
 .picker { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
 .picker ul { max-height: 170px; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .picker li button { width: 100%; border-color: transparent; background: none; text-align: left; }

@@ -1,3 +1,4 @@
+mod import;
 mod model;
 mod onepassword;
 mod session;
@@ -13,7 +14,7 @@ use session::{
 };
 use store::Store;
 use tauri::{
-    ipc::{Channel, InvokeResponseBody},
+    ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
     AppHandle, Manager, State, WebviewWindow, WindowEvent,
 };
 use tokio::sync::Notify;
@@ -50,6 +51,20 @@ fn save_document(
     store.save(DOCUMENT_FILE, &document)?;
     *current = document;
     Ok(())
+}
+
+/// Reads a file's contents, sent as the raw body, without saving anything.
+#[tauri::command]
+async fn read_import(request: Request<'_>) -> Result<import::Import, String> {
+    match request.body() {
+        InvokeBody::Raw(bytes) => import::read(bytes),
+        // Tauri falls back to JSON if its own protocol is unavailable.
+        InvokeBody::Json(value) => {
+            let bytes: Vec<u8> =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            import::read(&bytes)
+        }
+    }
 }
 
 #[tauri::command]
@@ -272,6 +287,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_document,
             save_document,
+            read_import,
             op_vaults,
             op_items,
             op_fields,

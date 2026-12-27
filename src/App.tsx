@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import { Editor } from "./Editor";
+import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
 import { Dialog } from "./PromptDialog";
 import { Workspace, type WorkspaceHandle } from "./Workspace";
 
@@ -15,6 +16,8 @@ export function App() {
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState<{ node: api.Node; isNew: boolean } | null>(null);
   const [deleting, setDeleting] = useState<api.Node | null>(null);
+  const [importing, setImporting] = useState<ReadFile[] | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const workspace = useRef<WorkspaceHandle>(null);
   const search = useRef<HTMLInputElement>(null);
 
@@ -70,6 +73,11 @@ export function App() {
   const descendants = (id: string): string[] =>
     nodes.filter((n) => n.parentId === id).flatMap((n) => [n.id, ...descendants(n.id)]);
 
+  const folderPath = (node: api.Node): string => {
+    const parent = nodes.find((n) => n.id === node.parentId);
+    return parent ? `${folderPath(parent)} / ${node.name}` : node.name;
+  };
+
   const treeKey = (event: React.KeyboardEvent) => {
     const index = rows.findIndex((r) => r.node.id === selected);
     const node = rows[index]?.node;
@@ -123,6 +131,20 @@ export function App() {
           />
           <button onClick={() => create("ssh")}>New connection</button>
           <button onClick={() => create("folder")}>New folder</button>
+          <button onClick={() => picker.current!.click()}>Import from Royal TS or .rdp</button>
+          <input
+            ref={picker}
+            type="file"
+            hidden
+            multiple
+            accept=".rdp,.rtsz,.rtsx"
+            onChange={async (e) => {
+              const files = [...e.target.files!];
+              // So that choosing the same file again counts as a change.
+              e.target.value = "";
+              if (files.length) setImporting(await readFiles(files));
+            }}
+          />
         </div>
         <div className="tree" role="tree" aria-label="Connections" tabIndex={0} onKeyDown={treeKey} aria-activedescendant={selected ? `node-${selected}` : undefined}>
           {rows.map(({ node, depth }) => (
@@ -180,6 +202,21 @@ export function App() {
             await commit(editing.isNew ? [...nodes, node] : nodes.map((n) => (n.id === node.id ? node : n)));
             setSelected(node.id);
             setEditing(null);
+          }}
+        />
+      )}
+      {importing && (
+        <ImportDialog
+          files={importing}
+          folders={nodes
+            .filter((n) => n.kind === "folder")
+            .map((n) => ({ id: n.id, path: folderPath(n) }))
+            .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))}
+          onCancel={() => setImporting(null)}
+          onImport={async (added) => {
+            await commit([...nodes, ...added]);
+            setSelected(added[0].id);
+            setImporting(null);
           }}
         />
       )}

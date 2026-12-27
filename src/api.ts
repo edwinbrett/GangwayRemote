@@ -65,6 +65,9 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
 export const loadDocument = () => invoke<Document>("load_document");
 export const saveDocument = (document: Document) => invoke<void>("save_document", { document });
 
+/** Connections found in an .rdp file or Royal TS document. Nothing is saved yet. */
+export const readImport = (contents: ArrayBuffer) => invoke<{ nodes: Node[]; notes: string[] }>("read_import", contents);
+
 export interface OpEntry {
   id: string;
   name: string;

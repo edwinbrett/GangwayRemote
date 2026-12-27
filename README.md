@@ -28,6 +28,12 @@ Install the [1Password CLI](https://www.1password.dev/cli/get-started/) and turn
 
 Only `op://` references are saved. Secrets are read when you connect. Saving a plain password is refused.
 
+## Import
+
+**Import from Royal TS or .rdp** reads `.rdp` files and Royal TS documents (`.rtsz`, `.rtsx`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
+
+Passwords don't: both kinds of file encrypt them, and this app only keeps `op://` references. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. VNC, web and other kinds of connection are listed as left out.
+
 ## Panes and windows
 
 Drag a tab to an edge of a session to split the window, onto another tab strip to move it there, or out of the window to give it a window of its own. Right-clicking a tab offers the same. Sessions stay connected throughout. Closing a detached window puts its tabs back in the main one, and closing the main window closes everything.
@@ -40,6 +46,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src/layout.ts`, `src/Workspace.tsx` | Panes, tab dragging and passing tabs between windows |
 | `src-tauri/src/windows.rs` | Extra windows and tabs on their way to them |
 | `src-tauri/src/model.rs` | Saved document, validation and credential inheritance |
+| `src-tauri/src/import.rs` | Reads `.rdp` files and both Royal TS document layouts |
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |

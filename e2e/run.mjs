@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Add "bench" as a last argument to only time RDP.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -453,6 +454,41 @@ try {
     check("Cancelling a prompt ends the session with a way to reconnect", (await notice()).includes("Reconnect"));
     await shot("6-cancelled");
   });
+  await step("import", async () => {
+    const choose = async (...files) => {
+      const { result } = await cdp("Runtime.evaluate", { expression: 'document.querySelector("input[type=file]")' });
+      await cdp("DOM.setFileInputFiles", { objectId: result.objectId, files });
+    };
+    const saved = () => JSON.parse(readFileSync(path.join(dataDir, "connections.json"), "utf8")).nodes;
+    const before = saved().length;
+    const rdp = path.join(out, "Accounts PC.rdp");
+    writeFileSync(rdp, Buffer.from("\ufefffull address:s:127.0.0.1:3391\r\nusername:s:user\r\n", "utf16le"));
+    const broken = path.join(out, "locked.rtsz");
+    writeFileSync(broken, Buffer.from([7, 1, 200, 3]));
+    await choose(broken);
+    await until("refusal", async () => (await dialog()).includes("Nothing to import") && (await dialog()).includes("encrypted"));
+    await button("OK");
+    await until("dialog to go", async () => (await dialog()) === "");
+    check("Import: an encrypted document is explained", saved().length === before);
+
+    await choose(fileURLToPath(new URL("import/sample.rtsz", import.meta.url)), rdp, broken);
+    await until("preview", async () => (await dialog()).includes("Import 5 connections in 2 folders"));
+    const preview = await dialog();
+    check("Import: shows what it found and what it left out first", preview.includes("Accounts PC") && preview.includes("1 VNC") && preview.includes("locked.rtsz") && saved().length === before);
+    await shot("12-import");
+    await js(`(() => { const s = document.querySelector("dialog select"); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, "lab"); s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await button("Import");
+    await until("import to finish", async () => (await dialog()) === "");
+    const nodes = saved();
+    const named = (name) => nodes.find((n) => n.name === name);
+    check("Import: keeps folders and puts them where asked", nodes.length === before + 7 && named("Sample plain").parentId === "lab" && named("DC1").parentId === named("Servers & more").id && named("Accounts PC").parentId === "lab");
+    await shot("13-imported");
+    await openNode(named("Accounts PC").id);
+    await until("password prompt", async () => (await dialog()).includes("Password for user"));
+    await press("Escape", "Escape", 27);
+    check("Import: an imported connection opens and knows its user", true);
+  });
+
   await step("quit", async () => {
     await openNode("tel");
     await until("banner", async () => (await screen()).includes("TELNET-READY"));
