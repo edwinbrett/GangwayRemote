@@ -12,7 +12,7 @@ Needs Rust, Node.js and the [Tauri prerequisites](https://tauri.app/start/prereq
 ```
 npm install
 npm run tauri dev      # development, with live reload
-npm run tauri build    # installers in src-tauri/target/release/bundle
+npm run tauri build    # setup file in src-tauri/target/release/bundle/nsis
 ```
 
 Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
@@ -72,6 +72,14 @@ For consoles of switches, routers and other devices on a serial port or USB adap
 **Break**, at the right of the tab strip, sends a break signal, which many devices need to reach their boot menu or recover a password. If a USB adapter is unplugged, the session reconnects when it comes back.
 
 On Windows, the console of a virtual machine works too: enter its named pipe, such as `\\.\pipe\myvm`. For Hyper-V, Gangway Remote has to run as administrator.
+
+## Installing on Windows
+
+Run `Gangway Remote_<version>_x64-setup.exe`. It installs for your own Windows account, without administrator rights, and a newer setup file upgrades the app in place. If Microsoft's WebView2 is missing, setup downloads it; Windows 11 comes with it. The setup file isn't signed, so SmartScreen may warn about it on other PCs.
+
+Uninstall it in Windows **Settings > Apps**. Your connections stay on the PC unless you tick the box to delete the app's data.
+
+For a new version, change `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, then build. The first build downloads the tool that makes the setup file, NSIS.
 
 ## Web pages
 
@@ -164,4 +172,4 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 ## Roadmap
 
 - **Web pages through jump hosts.**
-- **Management and sharing**: Hyper-V, PowerShell, Windows services and events, encrypted shared files and an installer.
+- **Management and sharing**: Hyper-V, PowerShell, Windows services and events, and encrypted shared files.
