@@ -228,7 +228,7 @@ async fn open_session(
         .lock()
         .unwrap()
         .insert(session_id.clone(), running);
-    let io = SessionIo::new(app.clone(), link);
+    let io = SessionIo::new(session_id.clone(), app.clone(), link);
     let screen = Screen {
         width,
         height,
@@ -312,6 +312,7 @@ fn answer_prompt(id: String, answer: Answer, sessions: State<Sessions>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // The override keeps test data away from real connections.
             let dir = match std::env::var_os("SESSION_MANAGER_DATA_DIR") {
@@ -350,6 +351,16 @@ pub fn run() {
             hold_session,
             attach_session,
             close_session,
+            session::files::files_list,
+            session::files::files_make_folder,
+            session::files::files_rename,
+            session::files::files_delete,
+            session::files::files_upload,
+            session::files::files_download,
+            session::files::files_cancel,
+            session::files::show_local,
+            session::files::pick_files,
+            session::files::pick_folder,
             windows::hand_off,
             windows::take_handoffs,
             windows::window_under_cursor,

@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import * as api from "./api";
+import { FilePanel } from "./FilePanel";
 import { PromptDialog } from "./PromptDialog";
 import { SCANCODES } from "./scancodes";
 
@@ -24,6 +25,8 @@ interface Props {
   onState: (state: api.Status["state"]) => void;
   onFocus: () => void;
   onHandle: (handle: Handle | null) => void;
+  files: api.FilesView;
+  onFiles: (files: api.FilesView) => void;
   style: React.CSSProperties;
 }
 
@@ -31,15 +34,19 @@ interface Props {
 export function SessionView({ style, ...props }: Props) {
   const [attempt, setAttempt] = useState(0);
   return (
-    <div className="session" hidden={!props.visible} style={style} onPointerDownCapture={props.onFocus}>
+    <div className="session" hidden={!props.visible} data-files={props.files.open} style={style} onPointerDownCapture={props.onFocus}>
       <Attempt key={attempt} {...props} resume={attempt ? undefined : props.resume} onRetry={() => setAttempt((n) => n + 1)} />
     </div>
   );
 }
 
-const STARTING: api.Status = { state: "connecting", message: "Connecting…", error: null, waiting: null, prompts: [] };
+const STARTING: api.Status = { state: "connecting", message: "Connecting…", error: null, waiting: null, prompts: [], transfers: [] };
 
-function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }: Omit<Props, "style"> & { onRetry: () => void }) {
+/** Without a connection nothing is under way. */
+const ended = (transfers: api.Transfer[]) =>
+  transfers.map((t) => (api.underWay(t) ? { ...t, state: "failed" as const, error: "The connection ended." } : t));
+
+function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFocus, onHandle, onRetry }: Omit<Props, "style"> & { onRetry: () => void }) {
   const [status, setStatus] = useState(resume?.status ?? STARTING);
   // The same, but never behind, for handing over.
   const latest = useRef(status);
@@ -74,12 +81,18 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
           return update({ state: "connected", waiting: null });
         case "waiting":
           view.enable(false);
-          return update({ state: "connecting", prompts: [], waiting: { error: event.error, until: Date.now() + event.seconds * 1000 } });
+          return update({ state: "connecting", prompts: [], transfers: ended(latest.current.transfers), waiting: { error: event.error, until: Date.now() + event.seconds * 1000 } });
         case "prompt":
           return update({ prompts: [...latest.current.prompts, { id: event.id, prompt: event.prompt }] });
+        case "transfer": {
+          const { type, ...transfer } = event;
+          const old = latest.current.transfers;
+          const known = old.some((t) => t.id === transfer.id);
+          return update({ transfers: known ? old.map((t) => (t.id === transfer.id ? transfer : t)) : [...old, transfer] });
+        }
         case "closed":
           view.enable(false);
-          return update({ state: "closed", error: event.error, waiting: null, prompts: [] });
+          return update({ state: "closed", error: event.error, waiting: null, prompts: [], transfers: ended(latest.current.transfers) });
       }
     };
     const onData = (data: Uint8Array) => {
@@ -126,7 +139,7 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { state, message, error, waiting, prompts } = status;
+  const { state, message, error, waiting, prompts, transfers } = status;
   useEffect(() => {
     if (focused && state === "connected" && prompts.length === 0) focus.current();
   }, [focused, state, prompts.length]);
@@ -140,6 +153,17 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
   return (
     <>
       <div ref={surface} className={`surface ${node.kind === "rdp" ? "desktop" : "terminal"}`} />
+      {files.open && (
+        <FilePanel
+          session={session.current}
+          connected={state === "connected"}
+          visible={visible}
+          path={files.path}
+          onPath={(path) => onFiles({ open: true, path })}
+          transfers={transfers}
+          onDismiss={(ids) => update({ transfers: latest.current.transfers.filter((t) => !ids.includes(t.id)) })}
+        />
+      )}
       {state !== "connected" && (
         <div className={`notice ${state}`} role="status">
           {state === "closed" ? (

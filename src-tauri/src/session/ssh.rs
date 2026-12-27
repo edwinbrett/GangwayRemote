@@ -8,12 +8,12 @@ use russh::{
 use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
-use super::{connect_tcp, retry::Failure, Screen, SessionCommand, SessionIo, MAX_UNACKED};
+use super::{connect_tcp, files, retry::Failure, Screen, SessionCommand, SessionIo, MAX_UNACKED};
 use crate::{trust, Credentials};
 
 const PASSWORD_ATTEMPTS: usize = 3;
 
-struct Client {
+pub struct Client {
     io: SessionIo,
     host: String,
     port: u16,
@@ -72,6 +72,9 @@ pub async fn run(
 
     io.status("Signing in…");
     authenticate(&mut handle, credentials, io).await?;
+
+    let handle = Arc::new(handle);
+    let _files = files::share(io, handle.clone());
 
     let open = async {
         let channel = handle.channel_open_session().await?;

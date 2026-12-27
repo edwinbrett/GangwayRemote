@@ -1,6 +1,7 @@
 //! Running sessions. Each one is a task that owns its socket and takes commands from the UI.
 
 pub mod clipboard;
+pub mod files;
 pub mod rdp;
 pub mod retry;
 pub mod ssh;
@@ -88,6 +89,8 @@ pub enum SessionEvent {
         id: String,
         prompt: Prompt,
     },
+    /// A file on its way. Sent again as it progresses.
+    Transfer(files::Transfer),
     Closed {
         error: Option<String>,
     },
@@ -196,6 +199,8 @@ impl Link {
 pub struct Sessions {
     pub running: Mutex<HashMap<String, Running>>,
     pub prompts: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
+    /// Connected SSH sessions, by id.
+    pub files: Mutex<HashMap<String, Arc<files::Files>>>,
 }
 
 impl Sessions {
@@ -274,14 +279,16 @@ impl Sessions {
 /// A session's connection back to its tab.
 #[derive(Clone)]
 pub struct SessionIo {
+    pub id: String,
     pub app: tauri::AppHandle,
     pub link: Arc<Mutex<Link>>,
     connected_at: Arc<Mutex<Option<Instant>>>,
 }
 
 impl SessionIo {
-    pub fn new(app: tauri::AppHandle, link: Arc<Mutex<Link>>) -> Self {
+    pub fn new(id: String, app: tauri::AppHandle, link: Arc<Mutex<Link>>) -> Self {
         Self {
+            id,
             app,
             link,
             connected_at: Arc::default(),

@@ -40,7 +40,35 @@ export type SessionEvent =
   | { type: "connected" }
   | { type: "waiting"; error: string; seconds: number }
   | { type: "prompt"; id: string; prompt: Prompt }
+  | ({ type: "transfer" } & Transfer)
   | { type: "closed"; error: string | null };
+
+export interface FileEntry {
+  name: string;
+  /** Also true for a link to a folder. */
+  folder: boolean;
+  link: boolean;
+  size: number;
+  /** Seconds since 1970. */
+  modified: number | null;
+}
+export interface Listing {
+  path: string;
+  entries: FileEntry[];
+}
+/** A file or folder being copied to or from a server. */
+export interface Transfer {
+  id: string;
+  name: string;
+  upload: boolean;
+  state: "queued" | "running" | "done" | "failed" | "cancelled";
+  done: number;
+  total: number;
+  error: string | null;
+  local: string;
+  remote: string;
+}
+export const underWay = (t: Transfer) => t.state === "queued" || t.state === "running";
 
 export type RdpInput =
   | { type: "key"; scancode: number; down: boolean }
@@ -105,10 +133,18 @@ export interface Status {
   /** The connection dropped, and is made again at this time. */
   waiting: { error: string; until: number } | null;
   prompts: { id: string; prompt: Prompt }[];
+  transfers: Transfer[];
+}
+/** The file panel of a tab. */
+export interface FilesView {
+  open: boolean;
+  /** Empty for the home folder. */
+  path: string;
 }
 export interface MovingTab {
   node: Node;
   resume: Resume;
+  files?: FilesView;
 }
 
 type OnEvent = (event: SessionEvent) => void;
@@ -149,6 +185,19 @@ export const handOff = (tab: MovingTab, to: string | null, atCursor: boolean) =>
 export const takeHandoffs = () => invoke<MovingTab[]>("take_handoffs");
 export const windowUnderCursor = () => invoke<string | null>("window_under_cursor");
 export const otherWindows = () => invoke<number>("other_windows");
+
+/** An empty path is the user's home folder. */
+export const listFiles = (id: string, path: string) => invoke<Listing>("files_list", { id, path });
+export const makeFolder = (id: string, path: string) => invoke<void>("files_make_folder", { id, path });
+export const renameFile = (id: string, from: string, to: string) => invoke<void>("files_rename", { id, from, to });
+export const deleteFiles = (id: string, paths: string[]) => invoke<void>("files_delete", { id, paths });
+export const uploadFiles = (id: string, paths: string[], folder: string) => invoke<void>("files_upload", { id, paths, folder });
+/** Goes to the Downloads folder unless another is given. */
+export const downloadFiles = (id: string, paths: string[], folder: string | null) => invoke<void>("files_download", { id, paths, folder });
+export const cancelTransfer = (id: string, transfer: string) => invoke<void>("files_cancel", { id, transfer });
+export const showLocal = (path: string) => invoke<void>("show_local", { path });
+export const pickFiles = () => invoke<string[]>("pick_files");
+export const pickFolder = () => invoke<string | null>("pick_folder");
 
 export const sessionInput = (id: string, data: string) => invoke("session_input", { id, data });
 export const sessionResize = (id: string, width: number, height: number, scale = 100) =>

@@ -15,6 +15,7 @@ interface Tab {
   node: api.Node;
   state: api.Status["state"];
   resume?: api.Resume;
+  files?: api.FilesView;
   /** Changes when the view has to start over with the same tab. */
   version: number;
 }
@@ -41,6 +42,8 @@ interface Drag {
 export interface WorkspaceHandle {
   open: (node: api.Node) => void;
 }
+
+const NO_FILES: api.FilesView = { open: false, path: "" };
 
 const box = ({ x, y, width, height }: layouts.Rect) => ({ left: x, top: y, width, height });
 
@@ -100,6 +103,10 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
     open: (node) => add({ id: crypto.randomUUID(), node, state: "connecting", version: 0 }),
   }));
 
+  const setFiles = (id: string, set: (old: api.FilesView) => api.FilesView) =>
+    change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === id ? { ...t, files: set(t.files ?? NO_FILES) } : t)) }));
+  const toggleFiles = (id: string) => setFiles(id, (old) => ({ ...old, open: !old.open }));
+
   /** Moves a tab, with its session still running, to another window. */
   const send = async (id: string, to: string | null, atCursor = false) => {
     const tab = latest.current.tabs.find((t) => t.id === id);
@@ -108,7 +115,8 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
     moving.current.add(id);
     const resume = await handle.release();
     try {
-      await api.handOff({ node: tab.node, resume }, to, atCursor);
+      const files = latest.current.tabs.find((t) => t.id === id)?.files;
+      await api.handOff({ node: tab.node, resume, files }, to, atCursor);
       remove(id);
     } catch (e) {
       setError(`The tab couldn't be moved: ${e}`);
@@ -123,8 +131,8 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
   const adopted = useRef(false);
   useEffect(() => {
     const adopt = async () => {
-      for (const { node, resume } of await api.takeHandoffs()) {
-        add({ id: crypto.randomUUID(), node, resume, state: resume.status.state, version: 0 });
+      for (const { node, resume, files } of await api.takeHandoffs()) {
+        add({ id: crypto.randomUUID(), node, resume, files, state: resume.status.state, version: 0 });
         adopted.current = true;
       }
     };
@@ -277,7 +285,9 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
   return (
     <div className="workspace" ref={element}>
       {state.tabs.length > 0 &&
-        measured.panes.map(({ pane, rect }) => (
+        measured.panes.map(({ pane, rect }) => {
+          const front = state.tabs.find((t) => t.id === pane.active);
+          return (
           <div
             key={pane.id}
             className="tabs"
@@ -314,8 +324,14 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
                 </div>
               );
             })}
+            {front?.node.kind === "ssh" && (
+              <button className="show-files" aria-pressed={!!front.files?.open} title="Files on this server" onClick={() => toggleFiles(front.id)}>
+                Files
+              </button>
+            )}
           </div>
-        ))}
+          );
+        })}
       {state.tabs.map((tab) => {
         const pane = layouts.paneOf(state.layout, tab.id)!;
         const visible = pane.active === tab.id;
@@ -327,6 +343,8 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
             visible={visible}
             focused={visible && pane.id === state.focused}
             style={box(body(place.get(pane.id)!))}
+            files={tab.files ?? NO_FILES}
+            onFiles={(files) => setFiles(tab.id, () => files)}
             onFocus={() => change((old) => ({ ...old, focused: layouts.paneOf(old.layout, tab.id)?.id ?? old.focused }))}
             onHandle={(handle) => (handle ? handles.current.set(tab.id, handle) : handles.current.delete(tab.id))}
             onState={(next) => change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, state: next } : t)) }))}
@@ -362,6 +380,11 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
           {menuNode && canSave?.(menuNode) && (
             <button role="menuitem" onClick={() => onSave!(menuNode)}>
               Save connection
+            </button>
+          )}
+          {menuNode?.kind === "ssh" && (
+            <button role="menuitem" onClick={() => toggleFiles(menu.tab)}>
+              {state.tabs.find((t) => t.id === menu.tab)?.files?.open ? "Hide files" : "Show files"}
             </button>
           )}
           <button role="menuitem" disabled={menuPane.tabs.length < 2} onClick={() => arrange((l) => layouts.splitPane(l, menuPane.id, "right", menu.tab), menu.tab)}>

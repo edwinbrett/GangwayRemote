@@ -4,8 +4,9 @@ import { spawn } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { prepare, testFiles } from "./files.mjs";
 
-// Add "bench" as a last argument to only time RDP.
+// Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
 const dataDir = path.join(out, "data");
 rmSync(out, { recursive: true, force: true });
@@ -24,9 +25,11 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   node("droprdp", "Unsteady RDP", "rdp", 3392, cred("inherit"), "lab"),
 ] }));
 
+const places = prepare(out);
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let log = "";
-const server = spawn(servers, { stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn(servers, { env: { ...process.env, SFTP_ROOT: places.root }, stdio: ["ignore", "pipe", "pipe"] });
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
 const results = [];
@@ -44,7 +47,7 @@ const until = async (what, fn, ms = 10000) => {
   }
 };
 
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, SESSION_MANAGER_DATA_DIR: dataDir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
+const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, SESSION_MANAGER_DATA_DIR: dataDir, SESSION_MANAGER_DOWNLOADS: places.downloads, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -185,6 +188,7 @@ const unsteadyLink = async (port, target) => {
 
 let mainWindow;
 const step = async (name, fn) => {
+  if (mode && !name.startsWith(mode)) return;
   if (mainWindow) ws = mainWindow;
   try {
     await fn();
@@ -657,6 +661,9 @@ try {
     await until("cancelled", async () => (await notice()).includes("Cancelled"));
     await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
   });
+
+  await step("files", () =>
+    testFiles({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, places, mainWindow, use: (socket) => (ws = socket) }));
 
   await step("quit", async () => {
     await openNode("tel");

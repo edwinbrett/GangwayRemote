@@ -10,6 +10,7 @@ use russh::{
     Channel, ChannelId, Pty,
 };
 use std::{
+    collections::{HashMap, HashSet},
     num::{NonZeroU16, NonZeroUsize},
     sync::{Arc, Mutex},
     time::Duration,
@@ -19,12 +20,16 @@ use tokio::{
     net::TcpListener,
 };
 
-#[derive(Clone)]
-struct Ssh;
+#[derive(Default)]
+struct Ssh {
+    /// Opened, but not used for anything yet.
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    files: HashSet<ChannelId>,
+}
 impl server::Server for Ssh {
     type Handler = Self;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
-        Ssh
+        Ssh::default()
     }
 }
 impl server::Handler for Ssh {
@@ -34,7 +39,8 @@ impl server::Handler for Ssh {
         println!("ssh auth ok={ok}");
         Ok(if ok { Auth::Accept } else { Auth::Reject { proceed_with_methods: Some(russh::MethodSet::from(&[russh::MethodKind::Password][..])), partial_success: false } })
     }
-    async fn channel_open_session(&mut self, _c: Channel<Msg>, reply: server::ChannelOpenHandle, _s: &mut Session) -> Result<(), Self::Error> {
+    async fn channel_open_session(&mut self, c: Channel<Msg>, reply: server::ChannelOpenHandle, _s: &mut Session) -> Result<(), Self::Error> {
+        self.channels.insert(c.id(), c);
         reply.accept().await;
         Ok(())
     }
@@ -42,7 +48,19 @@ impl server::Handler for Ssh {
         println!("ssh pty {term} {w}x{h}");
         Ok(())
     }
+    async fn subsystem_request(&mut self, c: ChannelId, name: &str, s: &mut Session) -> Result<(), Self::Error> {
+        match self.channels.remove(&c) {
+            Some(channel) if name == "sftp" => {
+                self.files.insert(c);
+                s.channel_success(c)?;
+                russh_sftp::server::run(channel.into_stream(), crate::sftp::Remote::new()).await;
+            }
+            _ => s.channel_failure(c)?,
+        }
+        Ok(())
+    }
     async fn shell_request(&mut self, c: ChannelId, s: &mut Session) -> Result<(), Self::Error> {
+        self.channels.remove(&c);
         s.channel_success(c)?;
         s.data(c, b"SSH-READY\r\n$ ".to_vec())?;
         Ok(())
@@ -52,6 +70,9 @@ impl server::Handler for Ssh {
         Ok(())
     }
     async fn data(&mut self, c: ChannelId, d: &[u8], s: &mut Session) -> Result<(), Self::Error> {
+        if self.files.contains(&c) {
+            return Ok(());
+        }
         if d == [4] {
             s.data(c, b"bye\r\n".to_vec())?;
             s.close(c)?;
@@ -253,7 +274,7 @@ pub async fn run() -> anyhow::Result<()> {
     cfg.keys = vec![russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)?];
     cfg.auth_rejection_time = Duration::from_millis(200);
     let l = TcpListener::bind("127.0.0.1:2222").await?;
-    tokio::spawn(async move { Ssh.run_on_socket(Arc::new(cfg), &l).await.unwrap() });
+    tokio::spawn(async move { Ssh::default().run_on_socket(Arc::new(cfg), &l).await.unwrap() });
     tokio::spawn(telnet());
 
     let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;

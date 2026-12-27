@@ -20,7 +20,7 @@ End-to-end tests (Windows) drive the real window against local SSH, Telnet and R
 node e2e/run.mjs src-tauri/target/debug/session-manager.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
 ```
 
-Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link.
+Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one.
 
 ## 1Password
 
@@ -35,6 +35,12 @@ Type an address in the search box to connect without saving: `server`, `user@ser
 ## Reconnecting
 
 When a working connection drops, the tab counts down and connects again by itself, for about a quarter of an hour. The password you typed is kept in memory for this until the session ends. It doesn't retry after a refused sign-in or a normal sign-out, and signing in is tried at most three times so that an account isn't locked. Turn it off per connection in the editor.
+
+## Files
+
+**Files**, at the right of an SSH session's tab strip, shows the server's files over SFTP, on the same connection and sign-in. Double-click or right-click to download, and drop files or folders from the desktop onto the panel to upload. Transfers go on while you use the terminal, change folders or move the tab to another window. Hiding the panel doesn't stop them, but closing the tab or losing the connection does.
+
+Downloads go to your Downloads folder and never replace a file there: a second `notes.txt` becomes `notes (1).txt`. Names a server sends are made safe first, so a download can't land elsewhere. Uploads ask before replacing a file, and then write it in place, so its owner and permissions stay but a cancelled upload leaves it incomplete. Links are never followed when deleting, and links to folders are skipped when downloading a folder.
 
 ## Import
 
@@ -58,12 +64,13 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |
-| `src-tauri/src/session/` | One module per protocol, plus reconnecting and the RDP clipboard. Each session runs on its own thread |
+| `src-tauri/src/session/` | One module per protocol, plus reconnecting, files over SFTP and the RDP clipboard. Each session runs on its own thread |
 
 Connections are saved in the system's app config folder (`%APPDATA%\app.sessionmanager.desktop` on Windows). Set `SESSION_MANAGER_DATA_DIR` to use another folder, for example when testing.
 
 ## Limits
 
+- Transfers that were cut off start over; they don't resume. Permissions and owners can't be changed in the file panel.
 - RDP has no audio, drive sharing, RD Gateway or multi-monitor support yet.
 - The RDP clipboard carries plain text and images, not files or formatted text. Turn it off per connection for servers you don't trust: they can read whatever you copy while their desktop has the focus.
 - H.264 for RDP is decoded by Windows itself. On macOS and Linux, servers fall back to RemoteFX.

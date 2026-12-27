@@ -18,6 +18,7 @@ ironrdp-tls = { version = "0.3.2", features = ["rustls"] }
 rand = "0.10"
 rcgen = "0.14.12"
 russh = "0.67.1"
+russh-sftp = "4.0.0"
 tokio = { version = "1.55.0", features = ["full"] }
 
 [profile.dev]
