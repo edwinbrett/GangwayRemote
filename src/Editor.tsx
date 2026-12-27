@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as api from "./api";
 import { Dialog } from "./PromptDialog";
 
@@ -21,6 +21,7 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(node);
+  const [keySource, setKeySource] = useState<"none" | "agent" | "file">(node.credential.sshAgent ? "agent" : node.credential.privateKey ? "file" : "none");
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (change: Partial<api.Node>) => setDraft((d) => ({ ...d, ...change }));
@@ -32,8 +33,15 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
   const showDomain = draft.kind === "rdp" || isFolder;
 
   const save = async () => {
+    const agent = keySource === "agent";
+    const credential = {
+      ...draft.credential,
+      sshAgent: agent,
+      ...(!agent && { agentKey: "", agentKeyName: "" }),
+      ...(keySource !== "file" && { privateKey: "" }),
+    };
     try {
-      await onSave({ ...draft, name: draft.name.trim() || draft.host.trim(), host: draft.host.trim() });
+      await onSave({ ...draft, credential, name: draft.name.trim() || draft.host.trim(), host: draft.host.trim() });
     } catch (e) {
       setError(String(e));
     }
@@ -101,6 +109,8 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
             <OnePasswordPicker
               onPick={(change) => {
                 setCredential(change);
+                // An item with only a password leaves the choice of key alone.
+                if (change.privateKey) setKeySource("file");
                 setPicking(false);
               }}
             />
@@ -127,8 +137,19 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
               )}
               {showKey && (
                 <label>
-                  SSH private key
-                  <input spellCheck={false} placeholder="File path or op:// reference (optional)" value={credential.privateKey} onChange={(e) => setCredential({ privateKey: e.target.value })} />
+                  SSH key
+                  <select value={keySource} onChange={(e) => setKeySource(e.target.value as typeof keySource)}>
+                    <option value="none">None</option>
+                    <option value="agent">1Password SSH agent</option>
+                    <option value="file">Private key file or reference</option>
+                  </select>
+                </label>
+              )}
+              {showKey && keySource === "agent" && <AgentKeyChoice credential={credential} onChange={setCredential} />}
+              {showKey && keySource === "file" && (
+                <label>
+                  Private key
+                  <input required spellCheck={false} placeholder="File path or op:// reference" value={credential.privateKey} onChange={(e) => setCredential({ privateKey: e.target.value })} />
                 </label>
               )}
             </>
@@ -166,6 +187,57 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
   );
 }
 
+function AgentKeyChoice({ credential, onChange }: { credential: api.Credential; onChange: (change: Partial<api.Credential>) => void }) {
+  const [keys, setKeys] = useState<api.AgentKey[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    setError(null);
+    api.agentKeys().then(
+      (found) => current && setKeys(found),
+      (e) => current && setError(String(e)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [tries]);
+
+  const { agentKey, agentKeyName } = credential;
+  const missing = agentKey && !keys?.some((k) => k.fingerprint === agentKey);
+  return (
+    <>
+      <label>
+        Key in 1Password
+        <select
+          value={agentKey}
+          onChange={(e) => onChange({ agentKey: e.target.value, agentKeyName: keys?.find((k) => k.fingerprint === e.target.value)?.name ?? (e.target.value && agentKeyName) })}
+        >
+          <option value="">Any key the server accepts</option>
+          {missing && <option value={agentKey}>{agentKeyName + (keys ? " (not in the agent)" : "")}</option>}
+          {keys?.map((k) => (
+            <option key={k.fingerprint} value={k.fingerprint}>
+              {k.name || k.fingerprint}
+            </option>
+          ))}
+        </select>
+      </label>
+      {keys?.length === 0 && <p className="muted">The agent offered no keys. Unlock 1Password, then open this again.</p>}
+      {error && (
+        <>
+          <p className="warning" role="alert">
+            {error}
+          </p>
+          <button type="button" onClick={() => setTries((n) => n + 1)}>
+            Try again
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
 function OnePasswordPicker({ onPick }: { onPick: (change: Partial<api.Credential>) => void }) {
   const [vaults, setVaults] = useState<api.OpEntry[] | null>(null);
   const [vault, setVault] = useState("");
@@ -196,7 +268,7 @@ function OnePasswordPicker({ onPick }: { onPick: (change: Partial<api.Credential
       onPick({
         ...(username && { username: username.reference }),
         passwordRef: password?.reference ?? "",
-        privateKey: key ? `${key.reference}?ssh-format=openssh` : "",
+        ...(key && { privateKey: `${key.reference}?ssh-format=openssh` }),
       });
     });
 

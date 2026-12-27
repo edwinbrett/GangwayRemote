@@ -1,3 +1,4 @@
+mod agent;
 mod rich;
 mod servers;
 mod sftp;

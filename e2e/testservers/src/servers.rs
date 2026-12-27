@@ -1,5 +1,6 @@
 // Local-only test servers: SSH 127.0.0.1:2222, Telnet :2323, RDP (NLA) :3390 with the H.264
-// graphics pipeline and clipboard, :3391 with neither. user/pass.
+// graphics pipeline and clipboard, :3391 with neither. user/pass. Also an SSH agent on a named
+// pipe, whose keys let in other SSH users.
 //
 // Keys pressed in RDP: B repaints the whole desktop 60 times, C copies text on the server,
 // I copies an image. Whatever the client copies is fetched and printed.
@@ -38,6 +39,16 @@ impl server::Handler for Ssh {
         let ok = user == "user" && pass == "pass";
         println!("ssh auth ok={ok}");
         Ok(if ok { Auth::Accept } else { Auth::Reject { proceed_with_methods: Some(russh::MethodSet::from(&[russh::MethodKind::Password][..])), partial_success: false } })
+    }
+    async fn auth_publickey_offered(&mut self, user: &str, offer: server::PublicKeyOffer<'_>) -> Result<Auth, Self::Error> {
+        let (name, ok) = crate::agent::look_up(offer.public_key, user);
+        println!("ssh key offered {name} for {user} ok={ok}");
+        Ok(if ok { Auth::Accept } else { Auth::reject() })
+    }
+    async fn auth_publickey(&mut self, user: &str, key: server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
+        let (name, ok) = crate::agent::look_up(key.public_key, user);
+        println!("ssh key signed {name} for {user} {} ok={ok}", key.algorithm);
+        Ok(if ok { Auth::Accept } else { Auth::reject() })
     }
     async fn channel_open_session(&mut self, c: Channel<Msg>, reply: server::ChannelOpenHandle, _s: &mut Session) -> Result<(), Self::Error> {
         self.channels.insert(c.id(), c);
@@ -276,6 +287,7 @@ pub async fn run() -> anyhow::Result<()> {
     let l = TcpListener::bind("127.0.0.1:2222").await?;
     tokio::spawn(async move { Ssh::default().run_on_socket(Arc::new(cfg), &l).await.unwrap() });
     tokio::spawn(telnet());
+    tokio::spawn(async { crate::agent::run().await.unwrap() });
 
     let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
     let dir = std::env::temp_dir().join("sm-testservers");

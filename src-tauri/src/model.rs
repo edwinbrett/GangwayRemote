@@ -50,6 +50,12 @@ pub struct CredentialConfig {
     pub password_ref: String,
     /// SSH private key: a file path or an `op://` reference.
     pub private_key: String,
+    /// Sign in over SSH with a key in the 1Password SSH agent instead of `private_key`.
+    pub ssh_agent: bool,
+    /// Fingerprint of that key. Empty for any key the server accepts.
+    pub agent_key: String,
+    /// What the key was called when it was chosen.
+    pub agent_key_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

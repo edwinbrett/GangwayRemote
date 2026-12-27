@@ -23,6 +23,12 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   node("old", "Older RDP", "rdp", 3391, cred("inherit"), "lab"),
   node("dropssh", "Unsteady SSH", "ssh", 2322, cred("inherit"), "lab"),
   node("droprdp", "Unsteady RDP", "rdp", 3392, cred("inherit"), "lab"),
+  { id: "keys", parentId: null, name: "Keys", kind: "folder", credential: { ...cred("prompt", "agent"), sshAgent: true } },
+  node("anykey", "Any key", "ssh", 2222, cred("inherit"), "keys"),
+  node("rsakey", "RSA key", "ssh", 2222, { ...cred("prompt", "rsa"), sshAgent: true }),
+  node("declined", "Declined key", "ssh", 2222, { ...cred("prompt", "declined"), sshAgent: true }),
+  node("seventh", "Seventh key", "ssh", 2222, { ...cred("prompt", "last"), sshAgent: true }),
+  node("gone", "Missing key", "ssh", 2222, { ...cred("prompt", "agent"), sshAgent: true, agentKey: "SHA256:gone", agentKeyName: "Lost key" }),
 ] }));
 
 const places = prepare(out);
@@ -47,7 +53,7 @@ const until = async (what, fn, ms = 10000) => {
   }
 };
 
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, GANGWAY_DOWNLOADS: places.downloads, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
+const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -260,6 +266,55 @@ try {
     await openNode(JSON.parse(saved).nodes.find((n) => n.name === "Via 1Password").id);
     await until("shell", async () => (await screen()).includes("SSH-READY"));
     check("1Password: connects with no prompts, host already trusted", (log.match(/ok=true/g) ?? []).length === before + 1);
+  });
+
+  await step("agent", async () => {
+    // Runs on its own too, before anything has trusted the server.
+    const trustIfAsked = async () => (await dialog()).includes("Trust this server?") && (await button("Trust and connect"));
+    const fails = async (id, message) => {
+      await openNode(id);
+      await until(message, async () => (await trustIfAsked(), (await notice()).includes(message)));
+      return (await dialog()) === "";
+    };
+    const closeTab = () => js(`document.querySelector('.tab[data-active="true"] .close').click()`);
+    let from = log.length;
+    await openNode("anykey");
+    await until("shell", async () => (await trustIfAsked(), (await screen()).includes("SSH-READY")));
+    let since = log.slice(from);
+    check("Agent: signs in with whichever key the server accepts, set on the folder", /signed Work laptop for agent ssh-ed25519 ok=true/.test(since) && (await dialog()) === "");
+    check("Agent: only asks 1Password to sign with a key the server accepts", (since.match(/asked to sign/g) ?? []).length === 1 && since.includes("offered Old laptop"));
+    await closeTab();
+
+    from = log.length;
+    await openNode("rsakey");
+    await until("shell", async () => (await screen()).includes("SSH-READY"));
+    check("Agent: RSA keys sign with SHA-2", /signed Build server for rsa rsa-sha2-512 ok=true/.test(log.slice(from)), log.slice(from).match(/ssh key signed .*/)?.[0]);
+    await closeTab();
+
+    check("Agent: declining in 1Password ends it, without asking for a password", await fails("declined", "1Password didn't approve"));
+    await closeTab();
+    check("Agent: a key that is gone is named", await fails("gone", `"Lost key" isn't in the 1Password SSH agent`));
+    await closeTab();
+    from = log.length;
+    const stopped = await fails("seventh", "Choose this server's key");
+    check("Agent: stops before a server would hang up, and says what to do", stopped && (log.slice(from).match(/key offered/g) ?? []).length === 5, (await notice()).split("\n")[0]);
+    await closeTab();
+
+    await js(`document.getElementById("node-seventh").click()`);
+    await js(`[...document.querySelectorAll(".actions button")].find((b) => b.textContent === "Edit").click()`);
+    const field = `[...document.querySelectorAll("dialog label")].find((l) => l.firstChild.textContent.trim() === "Key in 1Password")?.querySelector("select")`;
+    await until("keys", () => js(`${field}?.options.length === 8`));
+    await js(`(() => { const s = ${field}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, [...s.options].find((o) => o.text === "Spare 3").value); s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await shot("18-agent");
+    await button("Save");
+    await until("saved", async () => (await dialog()) === "");
+    from = log.length;
+    await openNode("seventh");
+    await until("shell", async () => (await screen()).includes("SSH-READY"));
+    since = log.slice(from);
+    const saved = JSON.parse(readFileSync(path.join(dataDir, "connections.json"), "utf8")).nodes.find((n) => n.id === "seventh").credential;
+    check("Agent: a key chosen in the editor is the only one offered", (since.match(/key offered/g) ?? []).length === 1 && since.includes("signed Spare 3") && saved.agentKeyName === "Spare 3" && saved.agentKey.startsWith("SHA256:"));
+    await closeTab();
   });
 
   await step("telnet", async () => {

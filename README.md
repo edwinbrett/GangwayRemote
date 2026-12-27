@@ -17,7 +17,7 @@ npm run tauri build    # installers in src-tauri/target/release/bundle
 
 Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs` for the pane layout and typed addresses.
 
-End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and a stand-in `op`. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
+End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and stand-ins for `op` and the 1Password SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
 ```
 node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
@@ -30,6 +30,12 @@ Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the 
 Install the [1Password CLI](https://www.1password.dev/cli/get-started/) and turn on **Settings > Developer > Integrate with 1Password CLI** in the 1Password app. In a connection or folder, set **Credentials** to **1Password** and choose an item.
 
 Only `op://` references are saved. Secrets are read when you connect. Saving a plain password is refused.
+
+### SSH keys
+
+To sign in over SSH with a key that never leaves 1Password, turn on **Settings > Developer > Use the SSH Agent** in the 1Password app, and set **SSH key** to **1Password SSH agent** in a connection or folder. 1Password asks you to approve, and only for a key the server has already said it accepts. On Windows, the service **OpenSSH Authentication Agent** has to be stopped and disabled, because both use the same address.
+
+With **Any key the server accepts**, at most five keys are tried, since servers hang up after a few refusals. If you have more, choose the key for that connection. Only its name and fingerprint are saved. The agent offers keys from your Personal, Private or Employee vault unless you [set it up otherwise](https://www.1password.dev/ssh/agent/).
 
 ## Quick connect
 
@@ -66,6 +72,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/import.rs` | Reads `.rdp` files and both Royal TS document layouts |
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
+| `src-tauri/src/ssh_agent.rs` | Lists keys in the 1Password SSH agent and signs in with them |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |
 | `src-tauri/src/session/` | One module per protocol, plus reconnecting, files over SFTP and the RDP clipboard. Each session runs on its own thread |
 

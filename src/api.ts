@@ -9,6 +9,11 @@ export interface Credential {
   domain: string;
   passwordRef: string;
   privateKey: string;
+  /** Sign in over SSH through the 1Password SSH agent instead of with `privateKey`. */
+  sshAgent: boolean;
+  /** Fingerprint. Empty for any key the server accepts. */
+  agentKey: string;
+  agentKeyName: string;
 }
 
 export interface Node {
@@ -89,7 +94,7 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   kind,
   host: "",
   port: null,
-  credential: { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "" },
+  credential: { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "", sshAgent: false, agentKey: "", agentKeyName: "" },
   notes: "",
   shareClipboard: true,
   autoReconnect: true,
@@ -118,6 +123,13 @@ export interface OpField {
 export const opVaults = () => invoke<OpEntry[]>("op_vaults");
 export const opItems = (vault: string) => invoke<OpItem[]>("op_items", { vault });
 export const opFields = (vault: string, item: string) => invoke<OpField[]>("op_fields", { vault, item });
+
+/** Public keys in the 1Password SSH agent. */
+export interface AgentKey {
+  fingerprint: string;
+  name: string;
+}
+export const agentKeys = () => invoke<AgentKey[]>("agent_keys");
 
 /** What a tab takes along to another window. */
 export interface Resume {

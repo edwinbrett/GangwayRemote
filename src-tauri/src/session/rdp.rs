@@ -686,6 +686,7 @@ mod tests {
             password: None,
             private_key: None,
             passphrase: None,
+            agent: None,
         };
         assert_eq!(
             split_user(&credentials),

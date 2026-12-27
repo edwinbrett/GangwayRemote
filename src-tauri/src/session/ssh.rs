@@ -3,15 +3,17 @@ use std::{sync::Arc, time::Duration};
 use russh::{
     client::{self, AuthResult, Handle, KeyboardInteractiveAuthResponse},
     keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate},
-    ChannelMsg, MethodKind, MethodSet,
+    AgentAuthError, ChannelMsg, MethodKind, MethodSet,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
 use super::{connect_tcp, files, retry::Failure, Screen, SessionCommand, SessionIo, MAX_UNACKED};
-use crate::{trust, Credentials};
+use crate::{ssh_agent, trust, Credentials};
 
 const PASSWORD_ATTEMPTS: usize = 3;
+/// Servers usually hang up at the sixth refusal, so this leaves one for a password.
+const AGENT_KEYS: usize = 5;
 
 pub struct Client {
     io: SessionIo,
@@ -150,6 +152,16 @@ async fn authenticate(
         } => remaining_methods,
     };
 
+    if let Some(choice) = &credentials.agent {
+        if methods.contains(&MethodKind::PublicKey) {
+            let fall_back = credentials.password.is_some();
+            match agent_key(handle, user, choice, fall_back, io).await? {
+                Some(remaining) => methods = remaining,
+                None => return Ok(()),
+            }
+        }
+    }
+
     if let Some(text) = &credentials.private_key {
         if methods.contains(&MethodKind::PublicKey) {
             let key = match decode_secret_key(text, None) {
@@ -227,6 +239,77 @@ async fn authenticate(
         }
     }
     Err("The server rejected the user name, password or key.".into())
+}
+
+/// `None` on success, otherwise the methods still worth trying.
+async fn agent_key(
+    handle: &mut Handle<Client>,
+    user: &str,
+    choice: &ssh_agent::Choice,
+    fall_back: bool,
+    io: &SessionIo,
+) -> Result<Option<MethodSet>, Failure> {
+    io.status("Waiting for 1Password…");
+    let mut agent = ssh_agent::connect().await?;
+    let mut keys = ssh_agent::keys(&mut agent).await?;
+    if keys.is_empty() {
+        return Err("The 1Password SSH agent offered no keys. Unlock 1Password, and check that the key is an SSH Key item in a vault the agent uses.".into());
+    }
+    if !choice.fingerprint.is_empty() {
+        keys.retain(|(key, _)| ssh_agent::fingerprint(key) == choice.fingerprint);
+        if keys.is_empty() {
+            return Err(format!(
+                "The key \"{}\" isn't in the 1Password SSH agent. Choose another in the connection.",
+                choice.name
+            )
+            .into());
+        }
+    }
+    let hash = handle
+        .best_supported_rsa_hash()
+        .await
+        .map_err(sign_in_error)?
+        .flatten();
+    let left_out = keys.len().saturating_sub(AGENT_KEYS);
+    let mut methods = MethodSet::empty();
+    for (key, _) in keys.into_iter().take(AGENT_KEYS) {
+        // 1Password is only asked to sign once the server has said it accepts the key.
+        let signing = handle.authenticate_publickey_with(user.to_owned(), key, hash, &mut agent);
+        let result = tokio::time::timeout(ssh_agent::TIMEOUT, signing)
+            .await
+            .map_err(|_| "Nobody approved the SSH key in 1Password.")?
+            .map_err(|e| match e {
+                AgentAuthError::Key(e) => ssh_agent::explain(e).into(),
+                e => Failure::signing_in(format!("Sign-in failed: {e}"), true),
+            })?;
+        match result {
+            AuthResult::Success => return Ok(None),
+            AuthResult::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                methods = remaining_methods;
+                // The key was right, and the server wants something else too.
+                if partial_success {
+                    return Ok(Some(methods));
+                }
+                if !methods.contains(&MethodKind::PublicKey) {
+                    break;
+                }
+            }
+        }
+    }
+    if handle.is_closed() {
+        return Err("The server hung up after refusing keys from 1Password. Choose this server's key in the connection.".into());
+    }
+    if left_out > 0 && !fall_back {
+        return Err(format!(
+            "The server refused the first {AGENT_KEYS} keys in 1Password, and {left_out} more weren't tried because servers hang up after a few. Choose this server's key in the connection."
+        )
+        .into());
+    }
+    io.status("Signing in…");
+    Ok(Some(methods))
 }
 
 /// `None` on success, otherwise the methods still worth trying. A password typed here goes into

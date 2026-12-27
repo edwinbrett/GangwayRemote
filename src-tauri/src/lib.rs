@@ -2,6 +2,7 @@ mod import;
 mod model;
 mod onepassword;
 mod session;
+mod ssh_agent;
 mod store;
 mod trust;
 mod windows;
@@ -36,6 +37,8 @@ pub struct Credentials {
     pub private_key: Option<Zeroizing<String>>,
     /// For the private key.
     pub passphrase: Option<Zeroizing<String>>,
+    /// Use the 1Password SSH agent.
+    pub agent: Option<ssh_agent::Choice>,
 }
 
 #[tauri::command]
@@ -88,6 +91,11 @@ async fn op_fields(vault: String, item: String) -> Result<Vec<onepassword::Field
     onepassword::fields(&vault, &item).await
 }
 
+#[tauri::command]
+async fn agent_keys() -> Result<Vec<ssh_agent::KeyInfo>, String> {
+    ssh_agent::list().await
+}
+
 async fn resolve_credentials(
     config: CredentialConfig,
     io: &SessionIo,
@@ -106,7 +114,7 @@ async fn resolve_credentials(
         }
         _ => None,
     };
-    let private_key = if config.private_key.is_empty() {
+    let private_key = if config.ssh_agent || config.private_key.is_empty() {
         None
     } else if is_op_ref(&config.private_key) {
         Some(onepassword::read(&config.private_key).await?)
@@ -128,6 +136,10 @@ async fn resolve_credentials(
         password,
         private_key,
         passphrase: None,
+        agent: config.ssh_agent.then_some(ssh_agent::Choice {
+            fingerprint: config.agent_key,
+            name: config.agent_key_name,
+        }),
     })
 }
 
@@ -350,6 +362,7 @@ pub fn run() {
             op_vaults,
             op_items,
             op_fields,
+            agent_keys,
             open_session,
             session_input,
             session_resize,
