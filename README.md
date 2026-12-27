@@ -30,7 +30,7 @@ Only `op://` references are saved. Secrets are read when you connect. Saving a p
 
 ## Import
 
-**Import from Royal TS or .rdp** reads `.rdp` files and Royal TS documents (`.rtsz`, `.rtsx`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
+**Import from Royal TS or .rdp**, under the gear, reads `.rdp` files and Royal TS documents (`.rtsz`, `.rtsx`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
 
 Passwords don't: both kinds of file encrypt them, and this app only keeps `op://` references. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. VNC, web and other kinds of connection are listed as left out.
 

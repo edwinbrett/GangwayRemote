@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import * as api from "./api";
 import * as layouts from "./layout";
+import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { SessionView, type Handle } from "./SessionView";
 
@@ -392,39 +393,6 @@ export function Workspace({ ref, detached = false, children }: {
           </footer>
         </Dialog>
       )}
-    </div>
-  );
-}
-
-function Menu({ x, y, onClose, children }: { x: number; y: number; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState({ left: x, top: y });
-  useLayoutEffect(() => {
-    const { width, height } = ref.current!.getBoundingClientRect();
-    setAt({ left: Math.min(x, window.innerWidth - width - 4), top: Math.min(y, window.innerHeight - height - 4) });
-    ref.current!.querySelector<HTMLElement>("button:enabled")?.focus();
-  }, [x, y]);
-  useEffect(() => {
-    const outside = (e: PointerEvent) => !ref.current?.contains(e.target as globalThis.Node) && onClose();
-    window.addEventListener("pointerdown", outside, true);
-    window.addEventListener("blur", onClose);
-    return () => {
-      window.removeEventListener("pointerdown", outside, true);
-      window.removeEventListener("blur", onClose);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const key = (event: React.KeyboardEvent) => {
-    const items = [...ref.current!.querySelectorAll<HTMLElement>("button:enabled")];
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (event.key === "Escape") onClose();
-    else if (step) items[(items.indexOf(document.activeElement as HTMLElement) + step + items.length) % items.length].focus();
-    else return;
-    event.preventDefault();
-  };
-  return (
-    <div ref={ref} className="menu" role="menu" style={at} onKeyDown={key} onClick={onClose}>
-      {children}
     </div>
   );
 }

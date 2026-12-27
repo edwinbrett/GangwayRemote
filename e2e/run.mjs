@@ -210,7 +210,8 @@ try {
   });
 
   await step("ssh-1password", async () => {
-    await js(`[...document.querySelectorAll(".toolbar button")].find((b) => b.textContent === "New connection").click()`);
+    await js(`document.querySelector(".toolbar button").click()`);
+    await until("gear menu", () => js(`(() => { const b = [...document.querySelectorAll(".menu button")].find((b) => b.textContent === "New connection"); b?.click(); return !!b; })()`));
     await until("editor", async () => (await dialog()).includes("New connection"));
     const fill = (label, value) => js(`(() => { const l = [...document.querySelectorAll("dialog label")].find((l) => l.firstChild.textContent.trim() === ${JSON.stringify(label)}); const i = l.querySelector("input,select"); const p = i.tagName === "SELECT" ? HTMLSelectElement : HTMLInputElement; Object.getOwnPropertyDescriptor(p.prototype, "value").set.call(i, ${JSON.stringify(value)}); i.dispatchEvent(new Event(i.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
     await fill("Host name or IP address", "127.0.0.1");
@@ -487,6 +488,47 @@ try {
     await until("password prompt", async () => (await dialog()).includes("Password for user"));
     await press("Escape", "Escape", 27);
     check("Import: an imported connection opens and knows its user", true);
+  });
+
+  await step("menus", async () => {
+    const items = () => js(`[...document.querySelectorAll(".menu button")].map((b) => b.textContent).join()`);
+    const pick = (item) => js(`[...document.querySelectorAll(".menu button")].find((b) => b.textContent === ${JSON.stringify(item)}).click()`);
+    const centre = (selector) => js(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    const rightClick = async (id) => {
+      const [x, y] = await centre("#node-" + id);
+      for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: "right", clickCount: 1 });
+      await until("menu", items);
+    };
+    const gear = await centre(".toolbar button");
+    await click(...gear);
+    await until("gear menu", items);
+    check("Menus: the gear holds new connection, new folder and import", (await items()) === "New connection,New folder,Import from Royal TS or .rdp");
+    await shot("14-gear");
+    await click(...gear);
+    await until("menu to close", async () => (await items()) === "");
+    check("Menus: the gear closes its menu again", true);
+
+    await rightClick("lab");
+    check("Menus: right-clicking a folder", (await items()) === "New connection,New folder,Edit,Delete");
+    await press("Escape", "Escape", 27);
+    await until("menu to close", async () => (await items()) === "");
+    await rightClick("tel");
+    check("Menus: right-clicking a connection", (await items()) === "Connect,Edit,Delete");
+    await shot("15-right-click");
+    await pick("Edit");
+    await until("editor", async () => (await js(`[...document.querySelectorAll("dialog input")].some((i) => i.value === "Test Telnet")`)));
+    await button("Cancel");
+    await until("editor to close", async () => (await dialog()) === "");
+    await rightClick("tel");
+    await pick("Delete");
+    await until("question", async () => (await dialog()).includes('Delete "Test Telnet"?'));
+    await button("Cancel");
+    await until("question to close", async () => (await dialog()) === "");
+    await rightClick("tel");
+    await pick("Connect");
+    await until("banner", async () => (await screen()).includes("TELNET-READY"));
+    await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
+    check("Menus: connect, edit and delete act on the clicked connection", true);
   });
 
   await step("quit", async () => {

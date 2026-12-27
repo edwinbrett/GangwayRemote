@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import { Editor } from "./Editor";
 import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
+import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { Workspace, type WorkspaceHandle } from "./Workspace";
 
@@ -17,6 +18,9 @@ export function App() {
   const [editing, setEditing] = useState<{ node: api.Node; isNew: boolean } | null>(null);
   const [deleting, setDeleting] = useState<api.Node | null>(null);
   const [importing, setImporting] = useState<ReadFile[] | null>(null);
+  /** `node` is null for the gear's menu. */
+  const [menu, setMenu] = useState<{ node: api.Node | null; x: number; y: number } | null>(null);
+  const gear = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const workspace = useRef<WorkspaceHandle>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -78,6 +82,23 @@ export function App() {
     return parent ? `${folderPath(parent)} / ${node.name}` : node.name;
   };
 
+  const nodeMenu = (event: React.MouseEvent) => {
+    event.preventDefault();
+    // The menu key acts on the selected row, not on what's under the pointer.
+    const mouse = event.button === 2;
+    const row = mouse ? (event.target as Element).closest('[role="treeitem"]') : window.document.getElementById(`node-${selected}`);
+    const node = rows.find((r) => `node-${r.node.id}` === row?.id)?.node;
+    if (!node) return;
+    const box = row!.getBoundingClientRect();
+    setSelected(node.id);
+    setMenu({ node, x: mouse ? event.clientX : box.x + 24, y: mouse ? event.clientY : box.bottom });
+  };
+
+  const gearMenu = () => {
+    const box = gear.current!.getBoundingClientRect();
+    setMenu(menu && !menu.node ? null : { node: null, x: box.x, y: box.bottom + 4 });
+  };
+
   const treeKey = (event: React.KeyboardEvent) => {
     const index = rows.findIndex((r) => r.node.id === selected);
     const node = rows[index]?.node;
@@ -129,9 +150,12 @@ export function App() {
             onChange={(e) => setFilter(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && rows[0] && filter && open(rows[0].node)}
           />
-          <button onClick={() => create("ssh")}>New connection</button>
-          <button onClick={() => create("folder")}>New folder</button>
-          <button onClick={() => picker.current!.click()}>Import from Royal TS or .rdp</button>
+          <button ref={gear} className="icon" aria-label="Add and import" title="Add and import" aria-haspopup="menu" aria-expanded={!!menu && !menu.node} onClick={gearMenu}>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.6" strokeWidth="2.6" strokeDasharray="2.985 2.985" />
+              <circle cx="10" cy="10" r="4.9" strokeWidth="3" />
+            </svg>
+          </button>
           <input
             ref={picker}
             type="file"
@@ -146,7 +170,7 @@ export function App() {
             }}
           />
         </div>
-        <div className="tree" role="tree" aria-label="Connections" tabIndex={0} onKeyDown={treeKey} aria-activedescendant={selected ? `node-${selected}` : undefined}>
+        <div className="tree" role="tree" aria-label="Connections" tabIndex={0} onKeyDown={treeKey} onContextMenu={nodeMenu} aria-activedescendant={selected ? `node-${selected}` : undefined}>
           {rows.map(({ node, depth }) => (
             <div
               key={node.id}
@@ -192,6 +216,39 @@ export function App() {
           )}
         </Workspace>
       </main>
+      {menu && (
+        <Menu key={menu.node?.id ?? "gear"} x={menu.x} y={menu.y} opener={menu.node ? null : gear.current} onClose={() => setMenu(null)}>
+          {menu.node && menu.node.kind !== "folder" && (
+            <button role="menuitem" onClick={() => open(menu.node!)}>
+              Connect
+            </button>
+          )}
+          {(!menu.node || menu.node.kind === "folder") && (
+            <>
+              <button role="menuitem" onClick={() => create("ssh")}>
+                New connection
+              </button>
+              <button role="menuitem" onClick={() => create("folder")}>
+                New folder
+              </button>
+            </>
+          )}
+          {menu.node ? (
+            <>
+              <button role="menuitem" onClick={() => setEditing({ node: menu.node!, isNew: false })}>
+                Edit
+              </button>
+              <button role="menuitem" onClick={() => setDeleting(menu.node)}>
+                Delete
+              </button>
+            </>
+          ) : (
+            <button role="menuitem" onClick={() => picker.current!.click()}>
+              Import from Royal TS or .rdp
+            </button>
+          )}
+        </Menu>
+      )}
       {editing && (
         <Editor
           node={editing.node}
