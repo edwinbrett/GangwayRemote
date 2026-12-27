@@ -135,3 +135,10 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 - VNC doesn't do RealVNC's or UltraVNC's own sign-in, encryption without a certificate, or resizing the server's desktop to the window. Its clipboard carries only text in Western European characters; others arrive as question marks.
 - A serial line can't tell the device how large the terminal is, so full-screen programs assume 80 by 24 unless you set it there, for example with `stty rows 40 cols 120`.
 - Telnet is unencrypted, and signs in through the terminal rather than with saved credentials.
+
+## Roadmap
+
+- **Bitwarden credentials**, next to 1Password: items chosen from the vault through the `bw` CLI, saved only as references, also for self-hosted servers. The CLI needs the vault unlocked with the master password, so the app would ask for it once and keep only the session key, in memory. SSH keys would come from the Bitwarden desktop app's SSH agent.
+- **Import from Devolutions Remote Desktop Manager** (`.rdm`, `.xml` or `.json` exports), without passwords. The format isn't documented in full, so this needs a sample export with one connection of each kind.
+- **Web pages** in tabs, and importing them from Royal TS.
+- **Management and sharing**: Hyper-V, PowerShell, Windows services and events, encrypted shared files and an installer.

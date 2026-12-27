@@ -101,7 +101,7 @@ export async function testTasks({ check, until, sleep, js, cdp, text, button, di
   await closeTab();
 
   const set = (label, value) => js(`(() => { const l = [...document.querySelectorAll("dialog label")].find((l) => l.firstChild.textContent.trim() === ${JSON.stringify(label)}); const i = l.querySelector("input,select,textarea"); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(i), "value").set.call(i, ${JSON.stringify(value)}); i.dispatchEvent(new Event(i.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
-  await js(`document.querySelector(".toolbar button").click()`);
+  await js(`document.querySelector('.toolbar button[aria-label="Import and tasks"]').click()`);
   await until("gear menu", items);
   await pick("Tasks");
   await until("list", async () => (await dialog()).includes("Say hello"));

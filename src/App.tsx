@@ -24,10 +24,11 @@ export function App() {
   const [editing, setEditing] = useState<{ node: api.Node; isNew: boolean } | null>(null);
   const [deleting, setDeleting] = useState<api.Node | null>(null);
   const [importing, setImporting] = useState<ReadFile[] | null>(null);
-  /** `node` is null for the gear's menu. */
-  const [menu, setMenu] = useState<{ node: api.Node | null; x: number; y: number } | null>(null);
+  /** For a row of the list, or for the button that opened it. */
+  const [menu, setMenu] = useState<{ node: api.Node | null; button?: "plus" | "gear"; x: number; y: number } | null>(null);
   const [taskMenu, setTaskMenu] = useState<{ node: api.Node; x: number; y: number } | null>(null);
   const [managing, setManaging] = useState(false);
+  const plus = useRef<HTMLButtonElement>(null);
   const gear = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const workspace = useRef<WorkspaceHandle>(null);
@@ -121,9 +122,9 @@ export function App() {
     setMenu({ node, x: mouse ? event.clientX : box.x + 24, y: mouse ? event.clientY : box.bottom });
   };
 
-  const gearMenu = () => {
-    const box = gear.current!.getBoundingClientRect();
-    setMenu(menu && !menu.node ? null : { node: null, x: box.x, y: box.bottom + 4 });
+  const buttonMenu = (button: "plus" | "gear") => {
+    const box = { plus, gear }[button].current!.getBoundingClientRect();
+    setMenu(menu?.button === button ? null : { node: null, button, x: box.x, y: box.bottom + 4 });
   };
 
   const treeKey = (event: React.KeyboardEvent) => {
@@ -172,7 +173,7 @@ export function App() {
             ref={search}
             type="search"
             aria-label="Search connections, or type an address to connect to"
-            placeholder="Search or type an address"
+            placeholder="Search or connect to…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             onKeyDown={(e) => {
@@ -181,7 +182,12 @@ export function App() {
               else if (address) quickConnect(address.kinds[0]);
             }}
           />
-          <button ref={gear} className="icon" aria-label="Add and import" title="Add and import" aria-haspopup="menu" aria-expanded={!!menu && !menu.node} onClick={gearMenu}>
+          <button ref={plus} className="icon" aria-label="Add" title="Add a connection or folder" aria-haspopup="menu" aria-expanded={menu?.button === "plus"} onClick={() => buttonMenu("plus")}>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+              <path d="M10 3.5v13M3.5 10h13" />
+            </svg>
+          </button>
+          <button ref={gear} className="icon" aria-label="Import and tasks" title="Import and tasks" aria-haspopup="menu" aria-expanded={menu?.button === "gear"} onClick={() => buttonMenu("gear")}>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true">
               <circle cx="10" cy="10" r="7.6" strokeWidth="2.6" strokeDasharray="2.985 2.985" />
               <circle cx="10" cy="10" r="4.9" strokeWidth="3" />
@@ -272,7 +278,7 @@ export function App() {
         </Workspace>
       </main>
       {menu && (
-        <Menu key={menu.node?.id ?? "gear"} x={menu.x} y={menu.y} opener={menu.node ? null : gear.current} onClose={() => setMenu(null)}>
+        <Menu key={menu.node?.id ?? menu.button} x={menu.x} y={menu.y} opener={menu.button && { plus, gear }[menu.button].current} onClose={() => setMenu(null)}>
           {menu.node && menu.node.kind !== "folder" && (
             <button role="menuitem" onClick={() => open(menu.node!)}>
               Connect
@@ -284,7 +290,7 @@ export function App() {
               Connect and run task…
             </button>
           )}
-          {(!menu.node || menu.node.kind === "folder") && (
+          {(menu.button === "plus" || menu.node?.kind === "folder") && (
             <>
               <button role="menuitem" onClick={() => create("ssh")}>
                 New connection
@@ -294,7 +300,7 @@ export function App() {
               </button>
             </>
           )}
-          {menu.node ? (
+          {menu.node && (
             <>
               <button role="menuitem" onClick={() => setEditing({ node: menu.node!, isNew: false })}>
                 Edit
@@ -303,7 +309,8 @@ export function App() {
                 Delete
               </button>
             </>
-          ) : (
+          )}
+          {menu.button === "gear" && (
             <>
               <button role="menuitem" onClick={() => picker.current!.click()}>
                 Import from Royal TS or .rdp

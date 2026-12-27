@@ -256,8 +256,8 @@ try {
   });
 
   await step("ssh-1password", async () => {
-    await js(`document.querySelector(".toolbar button").click()`);
-    await until("gear menu", () => js(`(() => { const b = [...document.querySelectorAll(".menu button")].find((b) => b.textContent === "New connection"); b?.click(); return !!b; })()`));
+    await js(`document.querySelector('.toolbar button[aria-label="Add"]').click()`);
+    await until("plus menu", () => js(`(() => { const b = [...document.querySelectorAll(".menu button")].find((b) => b.textContent === "New connection"); b?.click(); return !!b; })()`));
     await until("editor", async () => (await dialog()).includes("New connection"));
     const fill = (label, value) => js(`(() => { const l = [...document.querySelectorAll("dialog label")].find((l) => l.firstChild.textContent.trim() === ${JSON.stringify(label)}); const i = l.querySelector("input,select"); const p = i.tagName === "SELECT" ? HTMLSelectElement : HTMLInputElement; Object.getOwnPropertyDescriptor(p.prototype, "value").set.call(i, ${JSON.stringify(value)}); i.dispatchEvent(new Event(i.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
     await fill("Host name or IP address", "127.0.0.1");
@@ -637,14 +637,27 @@ try {
       for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: "right", clickCount: 1 });
       await until("menu", items);
     };
-    const gear = await centre(".toolbar button");
+    const plus = await centre('.toolbar button[aria-label="Add"]');
+    const gear = await centre('.toolbar button[aria-label="Import and tasks"]');
+    check("Menus: the plus is to the left of the gear", plus[0] < gear[0] && plus[1] === gear[1]);
+    await click(...plus);
+    await until("plus menu", items);
+    check("Menus: the plus holds new connection and new folder", (await items()) === "New connection,New folder");
+    await shot("30-plus");
     await click(...gear);
-    await until("gear menu", items);
-    check("Menus: the gear holds new connection, new folder, import and tasks", (await items()) === "New connection,New folder,Import from Royal TS or .rdp,Tasks");
+    await until("gear menu", async () => (await items()).includes("Import"));
+    check("Menus: the gear takes over, and holds import and tasks", (await items()) === "Import from Royal TS or .rdp,Tasks");
     await shot("14-gear");
     await click(...gear);
     await until("menu to close", async () => (await items()) === "");
     check("Menus: the gear closes its menu again", true);
+    await click(...plus);
+    await until("plus menu", items);
+    await pick("New folder");
+    await until("editor", async () => (await dialog()).includes("New folder"));
+    check("Menus: the plus opens the editor for a folder", true);
+    await button("Cancel");
+    await until("editor to close", async () => (await dialog()) === "");
 
     await rightClick("lab");
     check("Menus: right-clicking a folder", (await items()) === "New connection,New folder,Edit,Delete");
