@@ -301,6 +301,8 @@ function startTerminal(element: HTMLElement, id: string, onTyped: (data: string)
     fontFamily: '"Cascadia Mono", Menlo, "DejaVu Sans Mono", Consolas, monospace',
     fontSize: 14,
     scrollback: 10000,
+    // On by default on macOS, where it would get in the way of pasting.
+    rightClickSelectsWord: false,
     theme: { background: "#11161d", foreground: "#dee5ee", cursor: "#5aa2ff", selectionBackground: "#1d4680" },
   });
   const fit = new FitAddon();
@@ -314,6 +316,8 @@ function startTerminal(element: HTMLElement, id: string, onTyped: (data: string)
     api.sessionInput(id, data);
     if (!running && isTyped(data)) onTyped(data);
   });
+  // Mouse reports in the original format.
+  terminal.onBinary((data) => api.sessionInputBytes(id, data));
   terminal.onResize(({ cols, rows }) => api.sessionResize(id, cols, rows));
   terminal.attachCustomKeyEventHandler((event) => {
     // Ctrl+C copies only when text is selected. Paste is left to the browser.
@@ -323,6 +327,14 @@ function startTerminal(element: HTMLElement, id: string, onTyped: (data: string)
       return false;
     }
     return !(event.ctrlKey && event.code === "KeyV");
+  });
+  element.addEventListener("contextmenu", async (event) => {
+    event.preventDefault();
+    // Programs that use the mouse get the click themselves. Shift pastes even then.
+    if (terminal.modes.mouseTrackingMode !== "none" && !event.shiftKey) return;
+    const text = await api.clipboardText();
+    if (text) terminal.paste(text);
+    terminal.focus();
   });
   const unwatch = watchSize(element, 50, () => fit.fit());
   return {

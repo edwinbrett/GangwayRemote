@@ -325,6 +325,13 @@ fn session_input(id: String, data: String, sessions: State<Sessions>) {
     sessions.send(&id, SessionCommand::Input(data.into_bytes()));
 }
 
+/// Each character is one byte. Older mouse reports aren't valid text.
+#[tauri::command]
+fn session_input_bytes(id: String, data: String, sessions: State<Sessions>) {
+    let bytes = data.chars().map(|c| c as u8).collect();
+    sessions.send(&id, SessionCommand::Input(bytes));
+}
+
 #[tauri::command]
 fn session_resize(id: String, width: u16, height: u16, scale: u16, sessions: State<Sessions>) {
     let screen = Screen {
@@ -348,6 +355,12 @@ fn session_ack(id: String, bytes: usize, sessions: State<Sessions>) {
 #[tauri::command]
 fn session_desktop_input(id: String, input: DesktopInput, sessions: State<Sessions>) {
     sessions.send(&id, SessionCommand::Desktop(input));
+}
+
+/// Read here because the browser would ask for permission first.
+#[tauri::command]
+async fn clipboard_text() -> Option<String> {
+    session::clipboard::local::text()
 }
 
 #[tauri::command]
@@ -423,6 +436,8 @@ pub fn run() {
             session_retry,
             session_ack,
             session_desktop_input,
+            session_input_bytes,
+            clipboard_text,
             hold_session,
             attach_session,
             close_session,

@@ -170,6 +170,10 @@ export interface AgentKey {
   fingerprint: string;
   name: string;
 }
+/** Each character is one byte. */
+export const sessionInputBytes = (id: string, data: string) => invoke("session_input_bytes", { id, data });
+/** Null if there is no text on it. */
+export const clipboardText = () => invoke<string | null>("clipboard_text");
 export const agentKeys = () => invoke<AgentKey[]>("agent_keys");
 
 /** What a tab takes along to another window. */

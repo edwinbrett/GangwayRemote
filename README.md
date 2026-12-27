@@ -73,6 +73,10 @@ A task is one or more saved commands. Add them under **Tasks** in the gear menu,
 
 The commands are typed into the terminal, followed by Enter, so whatever is in the foreground there gets them, after anything already typed on the line. A reconnect doesn't run them again. They are saved as plain text, so leave passwords out.
 
+## Copy and paste in terminals
+
+Right-click or Ctrl+V pastes. Ctrl+C copies while text is selected, and otherwise goes to the server as usual. Programs that use the mouse themselves, such as tmux or Midnight Commander, get the right-click instead; hold Shift to paste there.
+
 ## Broadcast input
 
 With two or more SSH or Telnet sessions in a window, **Broadcast** at the right of the tab strip types in several of them at once. It starts with the ones on screen, and you can add others. What you type or paste in any of them goes to all, and a task run in one runs in all. Sessions that take part have an orange border and tab, and **Stop broadcast** ends it with one click.

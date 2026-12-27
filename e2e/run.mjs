@@ -458,6 +458,42 @@ try {
   const space = () => js(`(() => { const r = document.querySelector(".workspace").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
   const signIns = () => (log.match(/ssh auth ok=true/g) ?? []).length + (log.match(/rdp initial/g) ?? []).length;
 
+  await step("paste", () =>
+    withClipboard(async ({ ask }) => {
+      const copy = (value) => ask("set " + Buffer.from(value).toString("base64"));
+      // By what the server got: it echoes mouse reports, which the terminal takes as "delete lines".
+      const pastes = () => log.split('ssh typed "pasted here"').length - 1;
+      const rightClick = async (modifiers = 0) => {
+        const [x, y] = await js(`(() => { const r = document.querySelector(".session:not([hidden]) .xterm-screen").getBoundingClientRect(); return [r.x + 200, r.y + 100]; })()`);
+        for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: "right", clickCount: 1, modifiers });
+      };
+      await openNode("ssh");
+      await until("shell", async () => {
+        const asks = await dialog();
+        if (asks.includes("Trust this server?")) await button("Trust and connect");
+        if (asks.includes("Password for user")) await text("pass"), await press("Enter", "Enter", 13);
+        return (await screen()).includes("SSH-READY");
+      });
+      await copy("pasted here");
+      await rightClick();
+      await until("paste", async () => (await screen()).includes("$ pasted here"));
+      await text(" typed");
+      await until("typing", async () => (await screen()).includes("$ pasted here typed"));
+      check("Paste: right-click pastes once, and typing carries on", pastes() === 1);
+
+      // The server echoes this, which turns on mouse reporting.
+      await text("\u001b[?1000h");
+      await until("mouse mode", () => js(`!!document.querySelector(".session:not([hidden]) .xterm.enable-mouse-events")`));
+      await rightClick();
+      await until("mouse report", () => /ssh typed "\\u\{1b\}\[M/.test(log));
+      await sleep(300);
+      check("Paste: a program that uses the mouse gets the click instead", pastes() === 1);
+      await rightClick(8);
+      await until("paste with Shift", () => pastes() === 2);
+      check("Paste: Shift pastes even then", true);
+      await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
+    }));
+
   await step("split", async () => {
     const before = signIns();
     const s = await space();
