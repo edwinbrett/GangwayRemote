@@ -12,7 +12,7 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # installers in src-tauri/target/release/bundle
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs` for the pane layout.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs` for the pane layout and typed addresses.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and a stand-in `op`. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
@@ -27,6 +27,14 @@ Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link.
 Install the [1Password CLI](https://www.1password.dev/cli/get-started/) and turn on **Settings > Developer > Integrate with 1Password CLI** in the 1Password app. In a connection or folder, set **Credentials** to **1Password** and choose an item.
 
 Only `op://` references are saved. Secrets are read when you connect. Saving a plain password is refused.
+
+## Quick connect
+
+Type an address in the search box to connect without saving: `server`, `user@server:2222`, `ssh://server` or `[2001:db8::1]:3389`. Enter uses the protocol you used last, unless the address or port says otherwise. Right-click the tab to save the connection.
+
+## Reconnecting
+
+When a working connection drops, the tab counts down and connects again by itself, for about a quarter of an hour. The password you typed is kept in memory for this until the session ends. It doesn't retry after a refused sign-in or a normal sign-out, and signing in is tried at most three times so that an account isn't locked. Turn it off per connection in the editor.
 
 ## Import
 
@@ -50,7 +58,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |
-| `src-tauri/src/session/` | One module per protocol, plus the RDP clipboard. Each session runs on its own thread |
+| `src-tauri/src/session/` | One module per protocol, plus reconnecting and the RDP clipboard. Each session runs on its own thread |
 
 Connections are saved in the system's app config folder (`%APPDATA%\app.sessionmanager.desktop` on Windows). Set `SESSION_MANAGER_DATA_DIR` to use another folder, for example when testing.
 

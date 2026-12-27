@@ -21,6 +21,9 @@ export interface Node {
   credential: Credential;
   notes: string;
   shareClipboard: boolean;
+  autoReconnect: boolean;
+  /** From quick connect, and not saved. */
+  quick?: true;
 }
 
 export interface Document {
@@ -35,6 +38,7 @@ export type Prompt =
 export type SessionEvent =
   | { type: "status"; message: string }
   | { type: "connected" }
+  | { type: "waiting"; error: string; seconds: number }
   | { type: "prompt"; id: string; prompt: Prompt }
   | { type: "closed"; error: string | null };
 
@@ -60,6 +64,7 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   credential: { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "" },
   notes: "",
   shareClipboard: true,
+  autoReconnect: true,
 });
 
 export const loadDocument = () => invoke<Document>("load_document");
@@ -97,6 +102,8 @@ export interface Status {
   state: "connecting" | "connected" | "closed";
   message: string;
   error: string | null;
+  /** The connection dropped, and is made again at this time. */
+  waiting: { error: string; until: number } | null;
   prompts: { id: string; prompt: Prompt }[];
 }
 export interface MovingTab {
@@ -118,15 +125,18 @@ function channels(onEvent: OnEvent, onData: OnData) {
 
 export function openSession(
   sessionId: string,
-  nodeId: string,
+  node: Node,
   width: number,
   height: number,
   scale: number,
   onEvent: OnEvent,
   onData: OnData,
 ) {
-  return invoke<void>("open_session", { sessionId, nodeId, width, height, scale, ...channels(onEvent, onData) });
+  return invoke<void>("open_session", { sessionId, nodeId: node.id, quick: node.quick ? node : null, width, height, scale, ...channels(onEvent, onData) });
 }
+
+/** Connects again now instead of when the wait is over. */
+export const retrySession = (id: string) => invoke<void>("session_retry", { id });
 
 /** Stops a session's output and says how much was sent. Null if it has ended. */
 export const holdSession = (id: string) => invoke<{ events: number; data: number } | null>("hold_session", { id });

@@ -20,6 +20,8 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   { ...node("private", "RDP without clipboard", "rdp", 3390, cred("inherit"), "lab"), shareClipboard: false },
   node("slow", "RDP over a slower network", "rdp", 3490, cred("inherit"), "lab"),
   node("old", "Older RDP", "rdp", 3391, cred("inherit"), "lab"),
+  node("dropssh", "Unsteady SSH", "ssh", 2322, cred("inherit"), "lab"),
+  node("droprdp", "Unsteady RDP", "rdp", 3392, cred("inherit"), "lab"),
 ] }));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -159,6 +161,27 @@ const slowLink = () => net.createServer((client) => {
   client.on("data", (d) => upstream.write(d));
   for (const [a, b] of [[client, upstream], [upstream, client]]) a.on("error", () => {}), a.on("close", () => b.destroy());
 }).listen(3490, "127.0.0.1");
+
+/** A link to one of the servers that can be cut and restored. */
+const unsteadyLink = async (port, target) => {
+  const sockets = new Set();
+  const link = net.createServer((client) => {
+    const upstream = net.connect(target, "127.0.0.1");
+    for (const [a, b] of [[client, upstream], [upstream, client]]) {
+      sockets.add(a);
+      a.pipe(b);
+      a.on("error", () => {}).on("close", () => (sockets.delete(a), b.destroy()));
+    }
+  });
+  const up = () => new Promise((done) => link.listen(port, "127.0.0.1", done));
+  const down = () => new Promise((done) => {
+    link.close(done);
+    // A reset, as when a network or a machine goes away.
+    for (const socket of sockets) socket.resetAndDestroy();
+  });
+  await up();
+  return { up, down };
+};
 
 let mainWindow;
 const step = async (name, fn) => {
@@ -529,6 +552,110 @@ try {
     await until("banner", async () => (await screen()).includes("TELNET-READY"));
     await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
     check("Menus: connect, edit and delete act on the clicked connection", true);
+  });
+
+  const pressNotice = (label) => js(`[...document.querySelectorAll(".session:not([hidden]) .notice button")].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
+  const count = (pattern) => (log.match(pattern) ?? []).length;
+
+  await step("reconnect-ssh", async () => {
+    const link = await unsteadyLink(2322, 2222);
+    await openNode("dropssh");
+    await trustThenPassword("pass");
+    await until("shell", async () => (await screen()).includes("SSH-READY"));
+    await text("before");
+    await until("echo", async () => (await screen()).includes("$ before"));
+    let signedIn = count(/ssh auth ok=true/g);
+    await link.down();
+    await until("notice", async () => /connection was lost.*Reconnecting in \d+ s/s.test(await notice()));
+    check("Reconnect: a dropped connection says so and counts down", true, (await notice()).split("\n")[0]);
+    await shot("16-waiting");
+    await text("LOST");
+    // Long enough for a try that fails.
+    await until("a failed try", async () => (await notice()).includes("Couldn't connect"), 8000);
+    await link.up();
+    await pressNotice("Reconnect now");
+    await until("shell again", async () => (await notice()) === "" && ((await screen()).match(/SSH-READY/g) ?? []).length === 2);
+    check("Reconnect: signs in again without asking, and keeps what was on screen", count(/ssh auth ok=true/g) === signedIn + 1 && (await dialog()) === "" && (await screen()).includes("$ before"));
+    await text("after");
+    await until("echo", async () => (await screen()).includes("$ after"));
+    check("Reconnect: nothing typed while it was down reaches the new session", !(await screen()).includes("LOST"));
+
+    // Take the tab to another window while it waits.
+    signedIn = count(/ssh auth ok=true/g);
+    await link.down();
+    await until("notice", async () => (await notice()).includes("Reconnecting"));
+    await choose("Unsteady SSH", "Move to new window");
+    await until("window", () => newWindow());
+    await until("notice there", async () => (await notice()).includes("Reconnecting"));
+    await link.up();
+    await until("it to reconnect by itself", async () => (await notice()) === "" && ((await screen()).match(/SSH-READY/g) ?? []).length === 3, 20000);
+    await text("moved");
+    await until("echo", async () => (await screen()).includes("$ moved"));
+    check("Reconnect: carries on in another window", count(/ssh auth ok=true/g) === signedIn + 1);
+
+    await link.down();
+    await until("notice", async () => (await notice()).includes("Reconnecting"));
+    await pressNotice("Stop");
+    await until("ended", async () => (await notice()).includes("Session ended"));
+    check("Reconnect: Stop ends it", true);
+    await js(`document.querySelector(".tab .close").click()`).catch(() => {});
+    ws = mainWindow;
+    await until("window to close", async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1);
+  });
+
+  await step("reconnect-rdp", async () => {
+    const link = await unsteadyLink(3392, 3391);
+    await openDesktop("droprdp");
+    const desktops = count(/rdp initial/g);
+    await link.down();
+    await until("notice", async () => (await notice()).includes("Reconnecting"));
+    const b = await desktopBox();
+    const from = log.length;
+    await click(b.x + b.w * 0.7, b.y + b.h * 0.8);
+    await link.up();
+    await until("desktop again", async () => count(/rdp initial/g) > desktops && (await notice()) === "" && (await goodPicture()), 20000);
+    check("Reconnect: a remote desktop comes back by itself", (await dialog()) === "");
+    await sleep(200);
+    check("Reconnect: clicks made while it was down are dropped", !/rdp mouse .*(Down|LEFT|Pressed)/i.test(log.slice(from)));
+    await click(b.x + b.w * 0.7, b.y + b.h * 0.8);
+    await until("click marker", async () => near(await pixel(0.69, 0.8), "0,0,0"));
+    check("Reconnect: the mouse works again", /rdp mouse .*(Down|LEFT|Pressed)/i.test(log.slice(from)));
+    await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
+  });
+
+  await step("quick-connect", async () => {
+    await js(`document.querySelector('input[type="search"]').focus()`);
+    await text("user@127.0.0.1:2222");
+    const offered = () => js(`[...document.querySelectorAll(".quick button")].map((b) => b.innerText.replace(/\\s+/g, " ").trim()).join()`);
+    await until("choices", offered);
+    check("Quick connect: offers each protocol", (await offered()) === "RDP user@127.0.0.1 port 2222,SSH user@127.0.0.1 port 2222,TEL user@127.0.0.1 port 2222", await offered());
+    await shot("17-quick");
+    await js(`document.querySelectorAll(".quick button")[1].click()`);
+    await until("password prompt", async () => (await dialog()).includes("Password for user"));
+    await text("pass");
+    await press("Enter", "Enter", 13);
+    await until("shell", async () => (await screen()).includes("SSH-READY"));
+    const saved = () => JSON.parse(readFileSync(path.join(dataDir, "connections.json"), "utf8")).nodes;
+    check("Quick connect: connects without saving anything", !saved().some((n) => n.name === "user@127.0.0.1"));
+
+    await choose("user@127.0.0.1", "Save connection");
+    await until("editor", async () => (await dialog()).includes("New connection"));
+    await button("Save");
+    await until("saved", async () => (await dialog()) === "");
+    const node = saved().find((n) => n.name === "user@127.0.0.1");
+    check("Quick connect: can be saved from its tab", node?.kind === "ssh" && node.port === 2222 && node.credential.username === "user" && !JSON.stringify(saved()).includes('"pass"'));
+    await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
+
+    // The last protocol used comes first next time, so Enter is enough.
+    await js(`document.querySelector('input[type="search"]').focus()`);
+    await text("localhost:2222");
+    await until("choices", offered);
+    await press("Enter", "Enter", 13);
+    await until("user prompt", async () => (await dialog()).includes("User name"));
+    check("Quick connect: Enter uses the last protocol and asks who to sign in as", true);
+    await press("Escape", "Escape", 27);
+    await until("cancelled", async () => (await notice()).includes("Cancelled"));
+    await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
   });
 
   await step("quit", async () => {

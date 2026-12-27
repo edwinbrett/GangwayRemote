@@ -32,7 +32,12 @@ use sha2::{Digest, Sha256};
 use tokio::{net::TcpStream, sync::mpsc::UnboundedReceiver};
 use zeroize::Zeroizing;
 
-use super::{clipboard::Sharing, connect_tcp, RdpInput, SessionCommand, SessionIo};
+use super::{
+    clipboard::Sharing,
+    connect_tcp,
+    retry::{caused_by_io, Failure, Retry},
+    RdpInput, Screen, SessionCommand, SessionIo,
+};
 use crate::{trust, Credentials};
 
 type Stream = ironrdp_tls::TlsStream<TcpStream>;
@@ -154,13 +159,18 @@ fn config(
 async fn connect(
     host: &str,
     port: u16,
-    credentials: &Credentials,
+    credentials: &mut Credentials,
     size: DesktopSize,
     scale: u16,
     clipboard: Option<CliprdrClient>,
     io: &SessionIo,
-) -> Result<(ConnectionResult, TokioFramed<Stream>), String> {
-    let failed = |e: connector::ConnectorError| format!("RDP connection failed: {}", e.report());
+) -> Result<(ConnectionResult, TokioFramed<Stream>), Failure> {
+    let failed = |e: connector::ConnectorError| {
+        Failure::signing_in(
+            format!("RDP connection failed: {}", e.report()),
+            caused_by_io(&e),
+        )
+    };
 
     let password = match &credentials.password {
         Some(password) => password.clone(),
@@ -176,7 +186,9 @@ async fn connect(
     };
 
     let stream = connect_tcp(host, port).await?;
-    let address = stream.local_addr().map_err(|e| e.to_string())?;
+    let address = stream
+        .local_addr()
+        .map_err(|e| Failure::lost(e.to_string()))?;
     let mut framed = TokioFramed::new(stream);
     let display = DisplayControlClient::new(|_| Ok(Vec::new()));
     let graphics = GraphicsPipelineClient::new(Box::new(GraphicsHandler), h264_decoder())
@@ -191,7 +203,14 @@ async fn connect(
     }
     let upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await
-        .map_err(failed)?;
+        .map_err(|e| match failed(e) {
+            // Nothing secret has been sent yet.
+            Failure {
+                message,
+                retry: Retry::Few,
+            } => Failure::lost(message),
+            other => other,
+        })?;
 
     // The callback can't wait for the user, so it notes the untrusted certificate and lets the
     // handshake finish. Nothing secret is sent until the certificate has been checked below.
@@ -206,7 +225,7 @@ async fn connect(
         }),
     )
     .await
-    .map_err(|e| format!("A secure connection couldn't be set up: {e}"))?;
+    .map_err(|e| Failure::lost(format!("A secure connection couldn't be set up: {e}")))?;
     let untrusted = untrusted.lock().unwrap().take();
     if let Some(der) = untrusted {
         let digest = Sha256::digest(&der);
@@ -235,6 +254,7 @@ async fn connect(
     .await
     .and_then(connector::ConnectionOutcome::into_connected)
     .map_err(failed)?;
+    credentials.password = Some(password);
     Ok((result, framed))
 }
 
@@ -367,21 +387,26 @@ fn operations(input: RdpInput) -> Vec<Operation> {
     }
 }
 
+/// Keeps a typed password in `credentials`, for connecting again.
 pub async fn run(
     host: &str,
     port: u16,
-    credentials: Credentials,
-    (width, height): (u16, u16),
-    scale: u16,
+    credentials: &mut Credentials,
+    screen: &mut Screen,
     share_clipboard: bool,
     io: &SessionIo,
     commands: &mut UnboundedReceiver<SessionCommand>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
+    let lost = |e: std::io::Error| Failure::lost(format!("The connection was lost: {e}"));
+    let Screen {
+        width,
+        height,
+        scale,
+    } = *screen;
     let fail = |e: ironrdp::session::SessionError| format!("RDP error: {}", e.report());
     let (mut clipboard, channel) = share_clipboard.then(Sharing::new).unzip();
     let size = desktop_size(width, height);
-    let (connection, framed) = connect(host, port, &credentials, size, scale, channel, io).await?;
-    drop(credentials);
+    let (connection, framed) = connect(host, port, credentials, size, scale, channel, io).await?;
 
     let (mut reader, mut writer) = ironrdp_tokio::split_tokio_framed(framed);
     let size = connection.desktop_size;
@@ -416,7 +441,7 @@ pub async fn run(
     loop {
         let mut outputs = tokio::select! {
             pdu = reader.read_pdu() => {
-                let (action, payload) = pdu.map_err(|e| format!("The connection was lost: {e}"))?;
+                let (action, payload) = pdu.map_err(lost)?;
                 stage.process(&mut image, action, &payload, reader.last_read_at())
                     .map_err(fail)?
             }
@@ -439,8 +464,9 @@ pub async fn run(
                     };
                     stage.process_fastpath_input(&mut image, &events).map_err(fail)?
                 }
-                Some(SessionCommand::Resize { width, height, scale }) => {
-                    resize = Some((desktop_size(width, height), scale));
+                Some(SessionCommand::Resize(size)) => {
+                    *screen = size;
+                    resize = Some((desktop_size(size.width, size.height), size.scale));
                     Vec::new()
                 }
                 Some(SessionCommand::Ack(_)) => {
@@ -458,7 +484,7 @@ pub async fn run(
                     io.data(pointer.clone())?;
                     Vec::new()
                 }
-                Some(SessionCommand::Input(_)) => Vec::new(),
+                Some(SessionCommand::Input(_) | SessionCommand::Retry) => Vec::new(),
                 None => return Ok(()),
             }
         };
@@ -510,10 +536,7 @@ pub async fn run(
         for output in outputs {
             match output {
                 ActiveStageOutput::ResponseFrame(frame) if !frame.is_empty() => {
-                    writer
-                        .write_all(&frame)
-                        .await
-                        .map_err(|e| format!("The connection was lost: {e}"))?;
+                    writer.write_all(&frame).await.map_err(lost)?;
                 }
                 ActiveStageOutput::GraphicsUpdate(region) if !precise => {
                     add_dirty(&mut dirty, region.into());
@@ -542,12 +565,17 @@ pub async fn run(
                             &mut buffer,
                         )
                         .await
-                        .map_err(|e| format!("The desktop couldn't be resized: {}", e.report()))?;
+                        .map_err(|e| {
+                            let message =
+                                format!("The desktop couldn't be resized: {}", e.report());
+                            if caused_by_io(&e) {
+                                Failure::lost(message)
+                            } else {
+                                message.into()
+                            }
+                        })?;
                         if written.size().is_some() {
-                            writer
-                                .write_all(buffer.filled())
-                                .await
-                                .map_err(|e| e.to_string())?;
+                            writer.write_all(buffer.filled()).await.map_err(lost)?;
                         }
                         if let ConnectionActivationState::Finalized {
                             desktop_size,
@@ -657,6 +685,7 @@ mod tests {
             domain: String::new(),
             password: None,
             private_key: None,
+            passphrase: None,
         };
         assert_eq!(
             split_user(&credentials),

@@ -8,7 +8,7 @@ use russh::{
 use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
-use super::{connect_tcp, SessionCommand, SessionIo, MAX_UNACKED};
+use super::{connect_tcp, retry::Failure, Screen, SessionCommand, SessionIo, MAX_UNACKED};
 use crate::{trust, Credentials};
 
 const PASSWORD_ATTEMPTS: usize = 3;
@@ -37,16 +37,26 @@ impl client::Handler for Client {
     }
 }
 
+fn lost(e: russh::Error) -> Failure {
+    Failure::lost(format!("The connection was lost: {e}"))
+}
+
+fn sign_in_error(e: russh::Error) -> Failure {
+    let broken = matches!(e, russh::Error::IO(_));
+    Failure::signing_in(format!("Sign-in failed: {e}"), broken)
+}
+
+/// Keeps what was typed to sign in, for connecting again.
 pub async fn run(
     host: &str,
     port: u16,
-    credentials: Credentials,
-    (cols, rows): (u16, u16),
+    credentials: &mut Credentials,
+    screen: &mut Screen,
     io: &SessionIo,
     commands: &mut UnboundedReceiver<SessionCommand>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let mut config = client::Config::default();
-    config.keepalive_interval = Some(Duration::from_secs(30));
+    config.keepalive_interval = Some(Duration::from_secs(15));
     let stream = connect_tcp(host, port).await?;
     let handler = Client {
         io: io.clone(),
@@ -56,8 +66,8 @@ pub async fn run(
     let mut handle = client::connect_stream(Arc::new(config), stream, handler)
         .await
         .map_err(|e| match e {
-            russh::Error::UnknownKey => "The server's identity was not trusted.".to_string(),
-            e => format!("SSH connection failed: {e}"),
+            russh::Error::UnknownKey => Failure::from("The server's identity was not trusted."),
+            e => Failure::lost(format!("SSH connection failed: {e}")),
         })?;
 
     io.status("Signing in…");
@@ -66,17 +76,26 @@ pub async fn run(
     let open = async {
         let channel = handle.channel_open_session().await?;
         channel
-            .request_pty(false, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
+            .request_pty(
+                false,
+                "xterm-256color",
+                screen.width.into(),
+                screen.height.into(),
+                0,
+                0,
+                &[],
+            )
             .await?;
         channel.request_shell(true).await?;
         Ok::<_, russh::Error>(channel)
     };
     let mut channel = open
         .await
-        .map_err(|e| format!("The server didn't open a shell: {e}"))?;
+        .map_err(|e| Failure::lost(format!("The server didn't open a shell: {e}")))?;
     io.connected();
 
     let mut unacked = 0usize;
+    let mut exited = false;
     loop {
         tokio::select! {
             message = channel.wait(), if unacked < MAX_UNACKED => match message {
@@ -86,19 +105,22 @@ pub async fn run(
                 }
                 Some(ChannelMsg::Failure) => return Err("The server refused to start a shell.".into()),
                 Some(ChannelMsg::Close) => return Ok(()),
+                Some(ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. }) => exited = true,
                 Some(_) => {}
-                None => return Err("The connection was lost.".into()),
+                None if exited => return Ok(()),
+                None => return Err(Failure::lost("The connection was lost.")),
             },
             command = commands.recv() => match command {
                 Some(SessionCommand::Input(data)) => {
-                    channel.data_bytes(data).await.map_err(|e| e.to_string())?;
+                    channel.data_bytes(data).await.map_err(lost)?;
                 }
-                Some(SessionCommand::Resize { width, height, .. }) => {
-                    channel.window_change(width.into(), height.into(), 0, 0).await.map_err(|e| e.to_string())?;
+                Some(SessionCommand::Resize(size)) => {
+                    *screen = size;
+                    channel.window_change(size.width.into(), size.height.into(), 0, 0).await.map_err(lost)?;
                 }
                 Some(SessionCommand::Ack(n)) => unacked = unacked.saturating_sub(n),
                 Some(SessionCommand::Attached) => unacked = 0,
-                Some(SessionCommand::Rdp(_)) => {}
+                Some(SessionCommand::Rdp(_) | SessionCommand::Retry) => {}
                 None => return Ok(()),
             }
         }
@@ -107,10 +129,10 @@ pub async fn run(
 
 async fn authenticate(
     handle: &mut Handle<Client>,
-    credentials: Credentials,
+    credentials: &mut Credentials,
     io: &SessionIo,
-) -> Result<(), String> {
-    let error = |e: russh::Error| format!("Sign-in failed: {e}");
+) -> Result<(), Failure> {
+    let error = sign_in_error;
     let user = credentials.username.as_str();
 
     // Finds out which methods the server offers, and succeeds if it needs none.
@@ -131,13 +153,18 @@ async fn authenticate(
                 Ok(key) => key,
                 Err(_) => {
                     // Either encrypted or damaged. Trying a passphrase tells them apart.
-                    let passphrase = io
-                        .ask_text("Unlock private key", "Passphrase", true)
-                        .await
-                        .map(Zeroizing::new)
-                        .ok_or("Cancelled.")?;
-                    decode_secret_key(text, Some(&passphrase))
-                        .map_err(|e| format!("The private key couldn't be opened: {e}"))?
+                    let passphrase = match credentials.passphrase.take() {
+                        Some(passphrase) => passphrase,
+                        None => io
+                            .ask_text("Unlock private key", "Passphrase", true)
+                            .await
+                            .map(Zeroizing::new)
+                            .ok_or("Cancelled.")?,
+                    };
+                    let key = decode_secret_key(text, Some(&passphrase))
+                        .map_err(|e| format!("The private key couldn't be opened: {e}"))?;
+                    credentials.passphrase = Some(passphrase);
+                    key
                 }
             };
             let hash = handle
@@ -159,11 +186,14 @@ async fn authenticate(
         }
     }
 
-    let mut saved = credentials.password;
+    let mut saved = credentials.password.clone();
     if methods.contains(&MethodKind::KeyboardInteractive) {
         match keyboard_interactive(handle, user, &mut saved, io).await? {
             Some(remaining) => methods = remaining,
-            None => return Ok(()),
+            None => {
+                credentials.password = saved;
+                return Ok(());
+            }
         }
     }
 
@@ -184,7 +214,10 @@ async fn authenticate(
             .await
             .map_err(error)?
         {
-            AuthResult::Success => return Ok(()),
+            AuthResult::Success => {
+                credentials.password = Some(password);
+                return Ok(());
+            }
             AuthResult::Failure {
                 remaining_methods, ..
             } => methods = remaining_methods,
@@ -193,23 +226,30 @@ async fn authenticate(
     Err("The server rejected the user name, password or key.".into())
 }
 
-/// `None` on success, otherwise the methods still worth trying.
+/// `None` on success, otherwise the methods still worth trying. A password typed here goes into
+/// `saved`.
 async fn keyboard_interactive(
     handle: &mut Handle<Client>,
     user: &str,
     saved: &mut Option<Zeroizing<String>>,
     io: &SessionIo,
-) -> Result<Option<MethodSet>, String> {
-    let error = |e: russh::Error| format!("Sign-in failed: {e}");
+) -> Result<Option<MethodSet>, Failure> {
+    let error = sign_in_error;
     // The saved password answers one hidden prompt that asks for it. Anything else, such as an MFA code, is asked.
     let mut unused = saved.clone();
+    let mut typed = None;
     let mut response = handle
         .authenticate_keyboard_interactive_start(user.to_owned(), None::<String>)
         .await
         .map_err(error)?;
     loop {
         match response {
-            KeyboardInteractiveAuthResponse::Success => return Ok(None),
+            KeyboardInteractiveAuthResponse::Success => {
+                if typed.is_some() {
+                    *saved = typed;
+                }
+                return Ok(None);
+            }
             KeyboardInteractiveAuthResponse::Failure {
                 remaining_methods, ..
             } => return Ok(Some(remaining_methods)),
@@ -221,10 +261,16 @@ async fn keyboard_interactive(
                         !prompt.echo && prompt.prompt.to_lowercase().contains("password");
                     let answer = match unused.take_if(|_| wants_password) {
                         Some(password) => password.to_string(),
-                        None => io
-                            .ask_text(title, &prompt.prompt, !prompt.echo)
-                            .await
-                            .ok_or("Cancelled.")?,
+                        None => {
+                            let answer = io
+                                .ask_text(title, &prompt.prompt, !prompt.echo)
+                                .await
+                                .ok_or("Cancelled.")?;
+                            if wants_password {
+                                typed = Some(Zeroizing::new(answer.clone()));
+                            }
+                            answer
+                        }
                     };
                     answers.push(answer);
                 }

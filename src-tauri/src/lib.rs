@@ -8,9 +8,10 @@ mod windows;
 
 use std::sync::{Arc, Mutex};
 
-use model::{is_op_ref, CredentialConfig, CredentialMode, Document, NodeKind};
+use model::{is_op_ref, CredentialConfig, CredentialMode, Document, Node, NodeKind};
 use session::{
-    Answer, Link, RdpInput, Running, Sent, SessionCommand, SessionEvent, SessionIo, Sessions,
+    retry, Answer, Link, RdpInput, Running, Screen, Sent, SessionCommand, SessionEvent, SessionIo,
+    Sessions,
 };
 use store::Store;
 use tauri::{
@@ -24,12 +25,15 @@ const DOCUMENT_FILE: &str = "connections.json";
 
 struct CurrentDocument(Mutex<Document>);
 
-/// Credentials ready to use. Dropped, and wiped, when the session ends.
+/// Credentials ready to use, including what was typed, so that a dropped connection can be made
+/// again. Dropped, and wiped, when the session ends.
 pub struct Credentials {
     pub username: String,
     pub domain: String,
     pub password: Option<Zeroizing<String>>,
     pub private_key: Option<Zeroizing<String>>,
+    /// For the private key.
+    pub passphrase: Option<Zeroizing<String>>,
 }
 
 #[tauri::command]
@@ -121,7 +125,64 @@ async fn resolve_credentials(
         domain: config.domain,
         password,
         private_key,
+        passphrase: None,
     })
+}
+
+/// Leaves whatever a full-screen program had set up, so that the next shell starts out usable:
+/// the alternate screen, mouse reporting, then the other modes. Leaving the alternate screen
+/// restores the saved cursor even if it wasn't in use, so the cursor is saved first.
+const RESET_TERMINAL: &[u8] =
+    b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[!p\r\n";
+
+/// Runs a session until it ends, connecting again if the connection drops.
+async fn run_session(
+    node: Node,
+    credential: CredentialConfig,
+    mut screen: Screen,
+    io: &SessionIo,
+    commands: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
+) -> Result<(), String> {
+    let host = node.host.trim();
+    let port = node.effective_port();
+    io.status(format!("Connecting to {host}…"));
+    let mut credentials = match node.kind {
+        NodeKind::Folder => return Err("Folders can't be opened.".into()),
+        NodeKind::Telnet => None,
+        NodeKind::Ssh | NodeKind::Rdp => Some(resolve_credentials(credential, io).await?),
+    };
+    let mut policy = retry::Policy::default();
+    loop {
+        let result = match &mut credentials {
+            None => session::telnet::run(host, port, &mut screen, io, commands).await,
+            Some(credentials) if node.kind == NodeKind::Ssh => {
+                session::ssh::run(host, port, credentials, &mut screen, io, commands).await
+            }
+            Some(credentials) => {
+                let share = node.share_clipboard;
+                session::rdp::run(host, port, credentials, &mut screen, share, io, commands).await
+            }
+        };
+        let Err(failure) = result else {
+            return Ok(());
+        };
+        let connected = io.take_connected();
+        let delay = policy
+            .next(&failure, connected)
+            .filter(|_| node.auto_reconnect);
+        let Some(delay) = delay else {
+            return Err(failure.message);
+        };
+        if connected.is_some() && node.kind != NodeKind::Rdp {
+            io.data(RESET_TERMINAL.into())?;
+        }
+        io.event(SessionEvent::Waiting {
+            error: failure.message,
+            seconds: delay.as_secs(),
+        });
+        retry::wait(delay, commands, &mut screen).await;
+        io.status(format!("Connecting to {host}…"));
+    }
 }
 
 #[tauri::command]
@@ -131,6 +192,8 @@ async fn open_session(
     window: WebviewWindow,
     session_id: String,
     node_id: String,
+    // A connection that isn't saved, from quick connect.
+    quick: Option<Node>,
     width: u16,
     height: u16,
     scale: u16,
@@ -140,12 +203,11 @@ async fn open_session(
     let (node, credential) = {
         let state = app.state::<CurrentDocument>();
         let document = state.0.lock().unwrap();
-        let node = document
-            .node(&node_id)
-            .cloned()
-            .ok_or("That connection no longer exists.")?;
-        let credential = document.effective_credential(&node_id);
-        (node, credential)
+        match (document.node(&node_id), quick) {
+            (Some(node), _) => (node.clone(), document.effective_credential(&node_id)),
+            (None, Some(node)) => (node.clone(), node.credential),
+            (None, None) => return Err("That connection no longer exists.".into()),
+        }
     };
     if node.host.trim().is_empty() {
         return Err("This connection has no host name.".into());
@@ -166,35 +228,18 @@ async fn open_session(
         .lock()
         .unwrap()
         .insert(session_id.clone(), running);
-    let io = SessionIo {
-        app: app.clone(),
-        link,
+    let io = SessionIo::new(app.clone(), link);
+    let screen = Screen {
+        width,
+        height,
+        scale,
     };
 
     // A thread each: IronRDP's futures can't move between threads, and decoding its graphics
     // would otherwise hold up other sessions.
     std::thread::spawn(move || {
         tauri::async_runtime::block_on(async move {
-            let host = node.host.trim();
-            let port = node.effective_port();
-            let size = (width, height);
-            let work = async {
-                io.status(format!("Connecting to {host}…"));
-                match node.kind {
-                    NodeKind::Telnet => session::telnet::run(host, port, size, &io, &mut rx).await,
-                    NodeKind::Ssh => {
-                        let credentials = resolve_credentials(credential, &io).await?;
-                        session::ssh::run(host, port, credentials, size, &io, &mut rx).await
-                    }
-                    NodeKind::Rdp => {
-                        let credentials = resolve_credentials(credential, &io).await?;
-                        let share = node.share_clipboard;
-                        session::rdp::run(host, port, credentials, size, scale, share, &io, &mut rx)
-                            .await
-                    }
-                    NodeKind::Folder => Err("Folders can't be opened.".into()),
-                }
-            };
+            let work = run_session(node, credential, screen, &io, &mut rx);
             let result = tokio::select! {
                 result = work => result,
                 _ = cancel.notified() => Ok(()),
@@ -215,12 +260,17 @@ fn session_input(id: String, data: String, sessions: State<Sessions>) {
 
 #[tauri::command]
 fn session_resize(id: String, width: u16, height: u16, scale: u16, sessions: State<Sessions>) {
-    let command = SessionCommand::Resize {
+    let screen = Screen {
         width,
         height,
         scale,
     };
-    sessions.send(&id, command);
+    sessions.send(&id, SessionCommand::Resize(screen));
+}
+
+#[tauri::command]
+fn session_retry(id: String, sessions: State<Sessions>) {
+    sessions.send(&id, SessionCommand::Retry);
 }
 
 #[tauri::command]
@@ -294,6 +344,7 @@ pub fn run() {
             open_session,
             session_input,
             session_resize,
+            session_retry,
             session_ack,
             session_rdp_input,
             hold_session,

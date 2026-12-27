@@ -87,6 +87,7 @@ fn node(kind: NodeKind, name: &str, parent_id: Option<String>) -> Node {
         credential: CredentialConfig::default(),
         notes: String::new(),
         share_clipboard: true,
+        auto_reconnect: true,
     }
 }
 

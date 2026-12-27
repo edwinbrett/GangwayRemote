@@ -1,0 +1,29 @@
+// node --test e2e/quick.test.mjs
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseAddress } from "../src/quick.ts";
+
+const short = (text, preferred) => {
+  const a = parseAddress(text, preferred);
+  return a && [a.kinds[0], a.username, a.host, a.port];
+};
+
+test("reads addresses", () => {
+  assert.deepEqual(short("srv01"), ["rdp", "", "srv01", null]);
+  assert.deepEqual(short(" 10.0.0.5:22 "), ["ssh", "", "10.0.0.5", 22]);
+  assert.deepEqual(short("root@web.example.test:2222", "ssh"), ["ssh", "root", "web.example.test", 2222]);
+  assert.deepEqual(short("CORP\\ana@srv"), ["rdp", "CORP\\ana", "srv", null]);
+  assert.deepEqual(short("ana@corp.test@srv"), ["rdp", "ana@corp.test", "srv", null]);
+  assert.deepEqual(short("SSH://box/"), ["ssh", "", "box", null]);
+  assert.deepEqual(short("fe80::1"), ["rdp", "", "fe80::1", null]);
+  assert.deepEqual(short("[2001:db8::1]:23"), ["telnet", "", "2001:db8::1", 23]);
+});
+
+test("offers every protocol unless one is named", () => {
+  assert.deepEqual(parseAddress("srv", "telnet").kinds, ["telnet", "rdp", "ssh"]);
+  assert.deepEqual(parseAddress("telnet://srv").kinds, ["telnet"]);
+});
+
+test("refuses what can't be an address", () => {
+  for (const text of ["", "two words", "@srv", "srv:", "srv:0", "srv:70000", "srv:abc", "-srv", "a b@srv", "http://srv"]) assert.equal(parseAddress(text), null, text);
+});

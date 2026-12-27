@@ -141,6 +141,12 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
           Share the clipboard with this computer
         </label>
       )}
+      {!isFolder && (
+        <label className="check">
+          <input type="checkbox" checked={draft.autoReconnect} onChange={(e) => set({ autoReconnect: e.target.checked })} />
+          Reconnect by itself if the connection drops
+        </label>
+      )}
       <label>
         Notes
         <textarea rows={2} value={draft.notes} onChange={(e) => set({ notes: e.target.value })} />

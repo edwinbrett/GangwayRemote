@@ -37,7 +37,7 @@ export function SessionView({ style, ...props }: Props) {
   );
 }
 
-const STARTING: api.Status = { state: "connecting", message: "Connecting…", error: null, prompts: [] };
+const STARTING: api.Status = { state: "connecting", message: "Connecting…", error: null, waiting: null, prompts: [] };
 
 function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }: Omit<Props, "style"> & { onRetry: () => void }) {
   const [status, setStatus] = useState(resume?.status ?? STARTING);
@@ -45,6 +45,7 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
   const latest = useRef(status);
   const surface = useRef<HTMLDivElement>(null);
   const focus = useRef<() => void>(() => {});
+  const session = useRef(resume?.sessionId ?? "");
   const update = (change: Partial<api.Status>) => {
     latest.current = { ...latest.current, ...change };
     setStatus(latest.current);
@@ -52,7 +53,7 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
   };
 
   useEffect(() => {
-    const id = resume?.sessionId ?? crypto.randomUUID();
+    const id = (session.current ||= crypto.randomUUID());
     const got = { events: 0, data: 0 };
     let disposed = false;
     let released = false;
@@ -60,19 +61,25 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
 
     const view = (node.kind === "rdp" ? startDesktop : startTerminal)(surface.current!, id);
     focus.current = view.focus;
+    view.enable(latest.current.state === "connected");
 
     const onEvent = (event: api.SessionEvent) => {
       got.events++;
       if (disposed) return;
       switch (event.type) {
         case "status":
-          return update({ message: event.message });
+          return update({ message: event.message, waiting: null });
         case "connected":
-          return update({ state: "connected" });
+          view.enable(true);
+          return update({ state: "connected", waiting: null });
+        case "waiting":
+          view.enable(false);
+          return update({ state: "connecting", prompts: [], waiting: { error: event.error, until: Date.now() + event.seconds * 1000 } });
         case "prompt":
           return update({ prompts: [...latest.current.prompts, { id: event.id, prompt: event.prompt }] });
         case "closed":
-          return update({ state: "closed", error: event.error, prompts: [] });
+          view.enable(false);
+          return update({ state: "closed", error: event.error, waiting: null, prompts: [] });
       }
     };
     const onData = (data: Uint8Array) => {
@@ -82,7 +89,7 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
     const start = async () => {
       if (!resume) {
         const { width, height, scale } = view.size();
-        return api.openSession(id, node.id, width, height, scale, onEvent, onData);
+        return api.openSession(id, node, width, height, scale, onEvent, onData);
       }
       if (resume.screen) await view.restore(resume.screen);
       if (disposed) return;
@@ -93,7 +100,7 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
       await api.sessionResize(id, width, height, scale);
     };
     const started = start().catch((e) => {
-      update({ state: "closed", error: String(e), prompts: [] });
+      update({ state: "closed", error: String(e), waiting: null, prompts: [] });
     });
 
     onHandle({
@@ -119,7 +126,7 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { state, message, error, prompts } = status;
+  const { state, message, error, waiting, prompts } = status;
   useEffect(() => {
     if (focused && state === "connected" && prompts.length === 0) focus.current();
   }, [focused, state, prompts.length]);
@@ -142,6 +149,16 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
                 Reconnect
               </button>
             </>
+          ) : waiting ? (
+            <>
+              <p>
+                {waiting.error} <Countdown until={waiting.until} />
+              </p>
+              <button className="primary" onClick={() => api.retrySession(session.current)}>
+                Reconnect now
+              </button>
+              <button onClick={() => api.closeSession(session.current)}>Stop</button>
+            </>
           ) : prompt && !focused ? (
             <>
               <p>{prompt.prompt.title}</p>
@@ -159,11 +176,27 @@ function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }:
   );
 }
 
+function Countdown({ until }: { until: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  // Hidden from screen readers, which would otherwise read out every second.
+  return (
+    <>
+      Reconnecting<span aria-hidden="true"> in {Math.max(0, Math.ceil((until - now) / 1000))} s</span>.
+    </>
+  );
+}
+
 interface View {
   /** Columns and rows, or pixels and the display's scaling in percent. */
   size: () => { width: number; height: number; scale: number };
   data: (data: Uint8Array) => void;
   focus: () => void;
+  /** Off while there is no connection, so that nothing typed reaches the next one. */
+  enable: (on: boolean) => void;
   contents: () => Promise<api.Resume["screen"]>;
   restore: (screen: NonNullable<api.Resume["screen"]>) => Promise<void>;
   dispose: () => void;
@@ -213,6 +246,7 @@ function startTerminal(element: HTMLElement, id: string): View {
     size: () => ({ width: terminal.cols, height: terminal.rows, scale: 100 }),
     data: (data) => terminal.write(data, () => api.sessionAck(id, data.length)),
     focus: () => terminal.focus(),
+    enable: (on) => void (terminal.options.disableStdin = !on),
     contents: async () => {
       // Wait for everything already handed to the terminal.
       await new Promise<void>((done) => terminal.write("", done));
@@ -238,7 +272,8 @@ function startDesktop(element: HTMLElement, id: string): View {
   canvas.width = canvas.height = 0;
   element.append(canvas);
   const context = canvas.getContext("2d", { alpha: false })!;
-  const send = (input: api.RdpInput) => void api.sessionRdpInput(id, input);
+  let enabled = false;
+  const send = (input: api.RdpInput) => void (enabled && api.sessionRdpInput(id, input));
   // Ask for the display's real pixels. Otherwise a scaled display stretches the picture.
   const size = () => {
     const ratio = window.devicePixelRatio;
@@ -376,6 +411,11 @@ function startDesktop(element: HTMLElement, id: string): View {
       }
     },
     focus: () => canvas.focus(),
+    enable: (on) => {
+      enabled = on;
+      // It may have had the focus all along, and the session has to know.
+      if (on && document.activeElement === canvas) send({ type: "focus" });
+    },
     contents: async () => null,
     restore: async () => {},
     dispose: () => {

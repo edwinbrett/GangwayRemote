@@ -25,6 +25,7 @@ russh = "0.67.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+socket2 = { version = "0.6.7", features = ["all"] }
 tauri = { version = "2.13.1", features = [] }
 tokio = { version = "1.55.0", features = ["net", "io-util", "process", "time", "sync", "macros", "rt", "fs"] }
 uuid = { version = "1.30.0", features = ["v4"] }

@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod rdp;
+pub mod retry;
 pub mod ssh;
 pub mod telnet;
 pub mod telnet_proto;
@@ -9,10 +10,12 @@ pub mod telnet_proto;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use retry::Failure;
 use serde::{Deserialize, Serialize};
+use socket2::{SockRef, TcpKeepalive};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::{
     net::TcpStream,
@@ -48,29 +51,46 @@ pub enum RdpInput {
     Focus,
 }
 
+/// Columns and rows for terminals, pixels for RDP.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    pub width: u16,
+    pub height: u16,
+    /// The display's scaling, in percent. Only for RDP.
+    pub scale: u16,
+}
+
 #[derive(Debug)]
 pub enum SessionCommand {
     Input(Vec<u8>),
-    /// Columns and rows for terminals, pixels for RDP.
-    Resize {
-        width: u16,
-        height: u16,
-        /// The display's scaling, in percent. Only for RDP.
-        scale: u16,
-    },
+    Resize(Screen),
     Ack(usize),
     Rdp(RdpInput),
     /// Another window took over. It has none of the picture, and owes no acknowledgements.
     Attached,
+    /// Connect again now instead of when the wait is over.
+    Retry,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SessionEvent {
-    Status { message: String },
+    Status {
+        message: String,
+    },
     Connected,
-    Prompt { id: String, prompt: Prompt },
-    Closed { error: Option<String> },
+    /// The connection dropped, and will be tried again.
+    Waiting {
+        error: String,
+        seconds: u64,
+    },
+    Prompt {
+        id: String,
+        prompt: Prompt,
+    },
+    Closed {
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -256,9 +276,24 @@ impl Sessions {
 pub struct SessionIo {
     pub app: tauri::AppHandle,
     pub link: Arc<Mutex<Link>>,
+    connected_at: Arc<Mutex<Option<Instant>>>,
 }
 
 impl SessionIo {
+    pub fn new(app: tauri::AppHandle, link: Arc<Mutex<Link>>) -> Self {
+        Self {
+            app,
+            link,
+            connected_at: Arc::default(),
+        }
+    }
+
+    /// How long the connection that just ended lasted, if it was made.
+    pub fn take_connected(&self) -> Option<Duration> {
+        let at = self.connected_at.lock().unwrap().take();
+        at.map(|at| at.elapsed())
+    }
+
     pub fn event(&self, event: SessionEvent) {
         let _ = self.link.lock().unwrap().send(Message::Event(event));
     }
@@ -270,6 +305,7 @@ impl SessionIo {
     }
 
     pub fn connected(&self) {
+        *self.connected_at.lock().unwrap() = Some(Instant::now());
         self.event(SessionEvent::Connected);
     }
 
@@ -321,15 +357,20 @@ impl SessionIo {
     }
 }
 
-pub async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
+pub async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, Failure> {
     let stream = tokio::time::timeout(
         Duration::from_secs(20),
         TcpStream::connect((host.to_owned(), port)),
     )
     .await
-    .map_err(|_| format!("{host}:{port} didn't respond."))?
-    .map_err(|e| format!("Couldn't connect to {host}:{port}: {e}"))?;
+    .map_err(|_| Failure::lost(format!("{host}:{port} didn't respond.")))?
+    .map_err(|e| Failure::lost(format!("Couldn't connect to {host}:{port}: {e}")))?;
     let _ = stream.set_nodelay(true);
+    // Otherwise an idle session never notices that the network is gone.
+    let keepalive = TcpKeepalive::new()
+        .with_time(Duration::from_secs(20))
+        .with_interval(Duration::from_secs(5));
+    let _ = SockRef::from(&stream).set_tcp_keepalive(&keepalive);
     Ok(stream)
 }
 

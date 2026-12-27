@@ -48,10 +48,13 @@ const box = ({ x, y, width, height }: layouts.Rect) => ({ left: x, top: y, width
  * The tabs of one window, in one or more panes. Sessions are drawn over the panes rather than
  * inside them, so moving a tab between panes never restarts its view.
  */
-export function Workspace({ ref, detached = false, children }: {
+export function Workspace({ ref, detached = false, canSave, onSave, children }: {
   ref?: Ref<WorkspaceHandle>;
   /** This window exists only for its tabs, and closes with the last one. */
   detached?: boolean;
+  /** For connections from quick connect. */
+  canSave?: (node: api.Node) => boolean;
+  onSave?: (node: api.Node) => void;
   /** Shown when there are no tabs. */
   children?: ReactNode;
 }) {
@@ -267,6 +270,7 @@ export function Workspace({ ref, detached = false, children }: {
     change((old) => ({ ...old, layout: layouts.setRatio(old.layout, split.id, split.ratio + step) }));
   };
 
+  const menuNode = menu && state.tabs.find((t) => t.id === menu.tab)?.node;
   const menuPane = menu && layouts.paneOf(state.layout, menu.tab);
   const place = new Map(measured.panes.map(({ pane, rect }) => [pane.id, rect]));
 
@@ -355,6 +359,11 @@ export function Workspace({ ref, detached = false, children }: {
       )}
       {menu && menuPane && (
         <Menu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
+          {menuNode && canSave?.(menuNode) && (
+            <button role="menuitem" onClick={() => onSave!(menuNode)}>
+              Save connection
+            </button>
+          )}
           <button role="menuitem" disabled={menuPane.tabs.length < 2} onClick={() => arrange((l) => layouts.splitPane(l, menuPane.id, "right", menu.tab), menu.tab)}>
             Split right
           </button>

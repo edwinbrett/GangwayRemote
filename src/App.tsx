@@ -4,6 +4,7 @@ import { Editor } from "./Editor";
 import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
+import { looksLikeAddress, parseAddress, type QuickKind } from "./quick";
 import { Workspace, type WorkspaceHandle } from "./Workspace";
 
 const byName = (a: api.Node, b: api.Node) =>
@@ -50,6 +51,17 @@ export function App() {
     walk(null, 0);
     return out;
   }, [nodes, filter, collapsed]);
+
+  const address = filter && (rows.length === 0 || looksLikeAddress(filter)) ? parseAddress(filter, (localStorage.getItem("quickKind") as QuickKind) ?? undefined) : null;
+
+  /** Opens an address without saving it. */
+  const quickConnect = (kind: QuickKind) => {
+    const { host, port, username } = address!;
+    const node = api.newNode(kind, null);
+    localStorage.setItem("quickKind", kind);
+    setFilter("");
+    workspace.current!.open({ ...node, name: username ? `${username}@${host}` : host, host, port, credential: { ...node.credential, mode: "prompt", username }, quick: true });
+  };
 
   const commit = async (next: api.Node[]) => {
     const updated = { version: document!.version, nodes: next };
@@ -144,11 +156,15 @@ export function App() {
           <input
             ref={search}
             type="search"
-            aria-label="Search connections"
-            placeholder="Search connections"
+            aria-label="Search connections, or type an address to connect to"
+            placeholder="Search or type an address"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && rows[0] && filter && open(rows[0].node)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || !filter) return;
+              if (rows[0]) open(rows[0].node);
+              else if (address) quickConnect(address.kinds[0]);
+            }}
           />
           <button ref={gear} className="icon" aria-label="Add and import" title="Add and import" aria-haspopup="menu" aria-expanded={!!menu && !menu.node} onClick={gearMenu}>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true">
@@ -170,6 +186,21 @@ export function App() {
             }}
           />
         </div>
+        {address && (
+          <div className="quick" role="group" aria-label="Quick connect">
+            <p className="muted">Connect without saving</p>
+            {address.kinds.map((kind) => (
+              <button key={kind} onClick={() => quickConnect(kind)}>
+                <span className="kind">{kind === "telnet" ? "TEL" : kind.toUpperCase()}</span>
+                <span className="name">
+                  {address.username && `${address.username}@`}
+                  {address.host}
+                  {address.port !== null && ` port ${address.port}`}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="tree" role="tree" aria-label="Connections" tabIndex={0} onKeyDown={treeKey} onContextMenu={nodeMenu} aria-activedescendant={selected ? `node-${selected}` : undefined}>
           {rows.map(({ node, depth }) => (
             <div
@@ -192,7 +223,7 @@ export function App() {
               <span className="name">{node.name}</span>
             </div>
           ))}
-          {rows.length === 0 && <p className="muted">{filter ? "No connections match." : "No connections yet."}</p>}
+          {rows.length === 0 && !address && <p className="muted">{filter ? "No connections match." : "No connections yet."}</p>}
         </div>
         {selectedNode && (
           <div className="actions">
@@ -207,7 +238,11 @@ export function App() {
         )}
       </aside>
       <main>
-        <Workspace ref={workspace}>
+        <Workspace
+          ref={workspace}
+          canSave={(node) => !!node.quick && !nodes.some((n) => n.id === node.id)}
+          onSave={({ quick, ...node }) => setEditing({ node, isNew: true })}
+        >
           <p>{nodes.length ? "Double-click a connection to open it." : "Add your first server to get started."}</p>
           {nodes.length === 0 && (
             <button className="primary" onClick={() => create("ssh")}>

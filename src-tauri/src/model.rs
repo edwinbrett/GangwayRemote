@@ -71,6 +71,9 @@ pub struct Node {
     /// RDP only.
     #[serde(default = "yes")]
     pub share_clipboard: bool,
+    /// Connect again by itself after the connection drops.
+    #[serde(default = "yes")]
+    pub auto_reconnect: bool,
 }
 
 fn yes() -> bool {
@@ -187,6 +190,7 @@ mod tests {
             credential: CredentialConfig::default(),
             notes: String::new(),
             share_clipboard: true,
+            auto_reconnect: true,
         }
     }
 
