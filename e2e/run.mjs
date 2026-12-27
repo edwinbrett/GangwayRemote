@@ -625,6 +625,16 @@ try {
     await until("dialog to go", async () => (await dialog()) === "");
     check("Import: an encrypted document is explained", saved().length === before);
 
+    for (const name of ["sample.rdm", "sample.json"]) {
+      await choose(fileURLToPath(new URL("import/" + name, import.meta.url)));
+      await until("preview", async () => (await dialog()).includes("Import 7 connections in 2 folders"));
+      const preview = await dialog();
+      check("Import: reads " + name + " from Remote Desktop Manager", ["linux.example.test", "10.0.0.3", "port 65535"].every((t) => preview.includes(t)));
+      if (name === "sample.rdm") await shot("35-import-rdm");
+      await button("Cancel");
+      await until("dialog to go", async () => (await dialog()) === "");
+    }
+
     await choose(fileURLToPath(new URL("import/sample.rtsz", import.meta.url)), rdp, broken);
     await until("preview", async () => (await dialog()).includes("Import 6 connections in 2 folders"));
     const preview = await dialog();
@@ -661,7 +671,7 @@ try {
     await shot("30-plus");
     await click(...gear);
     await until("gear menu", async () => (await items()).includes("Import"));
-    check("Menus: the gear takes over, and holds import and tasks", (await items()) === "Import from Royal TS or .rdp,Tasks");
+    check("Menus: the gear takes over, and holds import and tasks", (await items()) === "Import from Royal TS, RDM or .rdp,Tasks");
     await shot("14-gear");
     await click(...gear);
     await until("menu to close", async () => (await items()) === "");

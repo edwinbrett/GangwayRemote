@@ -203,7 +203,7 @@ export function App() {
             type="file"
             hidden
             multiple
-            accept=".rdp,.rtsz,.rtsx"
+            accept=".rdp,.rtsz,.rtsx,.rdm,.xml,.json"
             onChange={async (e) => {
               const files = [...e.target.files!];
               // So that choosing the same file again counts as a change.
@@ -317,8 +317,8 @@ export function App() {
           )}
           {menu.button === "gear" && (
             <>
-              <button role="menuitem" onClick={() => picker.current!.click()}>
-                Import from Royal TS or .rdp
+              <button role="menuitem" title="RDM is Devolutions Remote Desktop Manager" onClick={() => picker.current!.click()}>
+                Import from Royal TS, RDM or .rdp
               </button>
               <button role="menuitem" onClick={() => setManaging(true)}>
                 Tasks

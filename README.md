@@ -109,9 +109,11 @@ Downloads go to your Downloads folder and never replace a file there: a second `
 
 ## Import
 
-**Import from Royal TS or .rdp**, under the gear, reads `.rdp` files and Royal TS documents (`.rtsz`, `.rtsx`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
+**Import from Royal TS, RDM or .rdp**, under the gear, reads `.rdp` files, Royal TS documents (`.rtsz`, `.rtsx`) and exports of Devolutions Remote Desktop Manager (`.rdm`, `.xml`, `.json`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
 
-Passwords don't: both kinds of file encrypt them, and this app only keeps `op://` references. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Web and other kinds of connection are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings.
+Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Web and other kinds of connection are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings.
+
+Export from Remote Desktop Manager without a master key. It leaves out user names and domains unless **Credentials** is ticked; that also puts passwords in the file, so delete it after importing. Local SSH tunnels come across too. Gateways, VPNs and proxies don't, and the preview says how many connections use one.
 
 ## Panes and windows
 
@@ -125,7 +127,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src/layout.ts`, `src/Workspace.tsx` | Panes, tab dragging and passing tabs between windows |
 | `src-tauri/src/windows.rs` | Extra windows and tabs on their way to them |
 | `src-tauri/src/model.rs` | Saved document, validation and credential inheritance |
-| `src-tauri/src/import.rs` | Reads `.rdp` files and both Royal TS document layouts |
+| `src-tauri/src/import.rs` | Reads `.rdp` files and both Royal TS document layouts, and `import/rdm.rs` exports of Remote Desktop Manager |
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/bitwarden.rs` | Calls to the `bw` CLI, and its session key |
@@ -149,6 +151,5 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 
 ## Roadmap
 
-- **Import from Devolutions Remote Desktop Manager** (`.rdm`, `.xml` or `.json` exports), without passwords. The format isn't documented in full, so this needs a sample export with one connection of each kind.
-- **Web pages** in tabs, and importing them from Royal TS.
+- **Web pages** in tabs, and importing them from Royal TS and Remote Desktop Manager.
 - **Management and sharing**: Hyper-V, PowerShell, Windows services and events, encrypted shared files and an installer.

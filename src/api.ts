@@ -159,7 +159,7 @@ export const saveDocument = (document: Document) => invoke<void>("save_document"
 /** What is saved now, for windows that don't hold it themselves. */
 export const currentDocument = () => invoke<Document>("current_document");
 
-/** Connections found in an .rdp file or Royal TS document. Nothing is saved yet. */
+/** Connections found in an .rdp file, or a document from Royal TS or Remote Desktop Manager. Nothing is saved yet. */
 export const readImport = (contents: ArrayBuffer) => invoke<{ nodes: Node[]; notes: string[] }>("read_import", contents);
 
 export interface OpEntry {

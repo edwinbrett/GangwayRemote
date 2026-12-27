@@ -1,0 +1,101 @@
+{
+  "Connections": [
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 25,
+      "Group": "Office\\Inner",
+      "ID": "00000000-0000-4000-8000-000000000001",
+      "Name": "Inner",
+      "TemplateSourceID": "00000000-0000-4000-8000-000000000002"
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 25,
+      "Group": "Office",
+      "ID": "00000000-0000-4000-8000-000000000003",
+      "Name": "Office",
+      "TemplateSourceID": "00000000-0000-4000-8000-000000000004"
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 1,
+      "Group": "Office",
+      "ID": "00000000-0000-4000-8000-000000000005",
+      "Name": "Files",
+      "DisplayMode": 2,
+      "OpenEmbedded": true,
+      "Url": "files.example.test"
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 1,
+      "Group": "Office",
+      "ID": "00000000-0000-4000-8000-000000000006",
+      "Name": "Other files",
+      "DisplayMode": 2,
+      "OpenEmbedded": true,
+      "Url": "files.example.test"
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 1,
+      "Group": "Office",
+      "ID": "00000000-0000-4000-8000-000000000007",
+      "Name": "Custom port",
+      "DisplayMode": 2,
+      "OpenEmbedded": true,
+      "Url": "files.example.test:65535"
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 77,
+      "Group": "Office\\Inner",
+      "ID": "00000000-0000-4000-8000-000000000008",
+      "Name": "Linux",
+      "DisplayMode": 2,
+      "OpenEmbedded": true,
+      "Terminal": {
+        "Host": "linux.example.test"
+      }
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 77,
+      "Group": "Office\\Inner",
+      "ID": "00000000-0000-4000-8000-000000000009",
+      "Name": "Linux copy",
+      "DisplayMode": 2,
+      "OpenEmbedded": true,
+      "Terminal": {
+        "Host": "linux.example.test"
+      }
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 74,
+      "Group": "Office",
+      "ID": "00000000-0000-4000-8000-000000000010",
+      "Name": "Switch",
+      "DisplayMode": 2,
+      "OpenEmbedded": true,
+      "Terminal": {
+        "Host": "10.0.0.2",
+        "ProxyMode": 2
+      }
+    },
+    {
+      "AppVersion": "2027.1",
+      "ConnectionType": 4,
+      "Group": "Office\\Inner",
+      "ID": "00000000-0000-4000-8000-000000000011",
+      "Name": "Kiosk",
+      "DisplayMode": 2,
+      "OpenEmbedded": true,
+      "VNC": {
+        "Host": "10.0.0.3"
+      }
+    }
+  ],
+  "DatabaseID": "00000000-0000-4000-8000-000000000012",
+  "Version": 2
+}

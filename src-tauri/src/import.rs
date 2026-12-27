@@ -1,8 +1,10 @@
-//! Reads `.rdp` files and Royal TS documents. Passwords in them are never read: both kinds of
-//! file encrypt them, and this app only keeps references to secrets.
+//! Reads `.rdp` files, Royal TS documents and exports of Remote Desktop Manager. Passwords in them
+//! are never read: all of them encrypt those, and this app only keeps references to secrets.
 //!
 //! Royal TS leaves out any value that equals its default. Its documents hold a flat list of
 //! objects in one of two layouts, `RTSZDocument` or `NewDataSet`, sometimes inside a zip.
+
+mod rdm;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -30,12 +32,20 @@ pub fn read(bytes: &[u8]) -> Result<Import, String> {
         return royal(&decode(&unzip(bytes)?));
     }
     let text = decode(bytes);
+    if text.trim_start().starts_with('{') {
+        return rdm::json(&text);
+    }
     if text.trim_start().starts_with('<') {
+        if let Ok(xml) = roxmltree::Document::parse(&text) {
+            if rdm::is_export(xml.root_element().tag_name().name()) {
+                return rdm::xml(xml.root_element());
+            }
+        }
         return royal(&text);
     }
     let settings = rdp_settings(&text);
     if settings.is_empty() {
-        return Err("This isn't an .rdp file or a readable Royal TS document. If it came from Royal TS, the whole file is probably encrypted. Save a copy without that, then import the copy.".into());
+        return Err("This isn't an .rdp file, or a readable document from Royal TS or Remote Desktop Manager. If it came from one of those, the whole file is probably encrypted. Save or export a copy without that, then import the copy.".into());
     }
     rdp(&settings)
 }
@@ -186,6 +196,36 @@ fn password_note(n: usize) -> String {
         "{} not imported. You'll be asked when you connect, or can choose a 1Password or Bitwarden item.",
         count(n, "saved password was", "saved passwords were")
     )
+}
+
+fn left_out(skipped: &BTreeMap<String, usize>) -> String {
+    let list: Vec<String> = skipped.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    format!("Left out: {}.", list.join(", "))
+}
+
+fn missing_note(n: usize) -> String {
+    format!(
+        "{} credentials that aren't in this document. You'll be asked who to sign in as.",
+        count(n, "item uses", "items use")
+    )
+}
+
+fn serial_note(n: usize) -> String {
+    format!(
+        "{} parity, stop bits or flow control that aren't supported. Check the settings.",
+        count(n, "serial connection uses", "serial connections use")
+    )
+}
+
+fn placeholder_note(n: usize) -> String {
+    format!(
+        "{} a $placeholder$ in the address, which you need to replace.",
+        count(n, "connection has", "connections have")
+    )
+}
+
+fn nothing_note() -> String {
+    "There are no RDP, VNC, SSH, Telnet or serial connections in this document.".into()
 }
 
 type Object = HashMap<String, String>;
@@ -424,17 +464,13 @@ fn royal(text: &str) -> Result<Import, String> {
         .count();
     let mut notes = Vec::new();
     if !skipped.is_empty() {
-        let list: Vec<String> = skipped.iter().map(|(k, n)| format!("{n} {k}")).collect();
-        notes.push(format!("Left out: {}.", list.join(", ")));
+        notes.push(left_out(&skipped));
     }
     if passwords > 0 {
         notes.push(password_note(passwords));
     }
     if missing > 0 {
-        notes.push(format!(
-            "{} credentials that aren't in this document. You'll be asked who to sign in as.",
-            count(missing, "item uses", "items use")
-        ));
+        notes.push(missing_note(missing));
     }
     if gateways > 0 {
         notes.push(gateway_note(gateways));
@@ -446,21 +482,13 @@ fn royal(text: &str) -> Result<Import, String> {
         ));
     }
     if settings > 0 {
-        notes.push(format!(
-            "{} parity, stop bits or flow control that aren't supported. Check the settings.",
-            count(settings, "serial connection uses", "serial connections use")
-        ));
+        notes.push(serial_note(settings));
     }
     if placeholders > 0 {
-        notes.push(format!(
-            "{} a $placeholder$ in the address, which you need to replace.",
-            count(placeholders, "connection has", "connections have")
-        ));
+        notes.push(placeholder_note(placeholders));
     }
     if nodes.iter().all(|n| n.kind == NodeKind::Folder) {
-        return Err(
-            "There are no RDP, VNC, SSH, Telnet or serial connections in this document.".into(),
-        );
+        return Err(nothing_note());
     }
     Ok(Import { nodes, notes })
 }
