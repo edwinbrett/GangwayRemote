@@ -1,6 +1,6 @@
 //! Extra windows for detached tabs, and passing tabs between windows.
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
 use serde_json::Value;
 use tauri::{
@@ -8,13 +8,32 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
-use crate::session::Sessions;
+use crate::{session::Sessions, web};
 
 pub const MAIN: &str = "main";
 
 /// Tabs on their way to a window, by its label. Only the UI looks inside them.
 #[derive(Default)]
 pub struct Handoffs(Mutex<HashMap<String, Vec<Value>>>);
+
+/// Where the UI's own browser data goes, if not in the usual place.
+pub struct UiProfile(pub Option<PathBuf>);
+
+type Builder<'a> = WebviewWindowBuilder<'a, tauri::Wry, AppHandle>;
+
+fn with_profile<'a>(app: &AppHandle, builder: Builder<'a>) -> Builder<'a> {
+    match &app.state::<UiProfile>().0 {
+        Some(dir) => builder.data_directory(dir.clone()),
+        None => builder,
+    }
+}
+
+pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
+    let config = &app.config().app.windows[0];
+    let window = with_profile(app, WebviewWindowBuilder::from_config(app, config)?).build()?;
+    use_sharp_icons(&window);
+    Ok(())
+}
 
 /// Tauri gives windows the largest icon, which Windows then shrinks. The .ico has simpler drawings
 /// for small sizes, so take the ones that fit the title bar and taskbar.
@@ -51,7 +70,8 @@ pub fn use_sharp_icons(window: &WebviewWindow) {
 pub fn use_sharp_icons(_: &WebviewWindow) {}
 
 fn open_window(app: &AppHandle, label: &str, at_cursor: bool) -> tauri::Result<()> {
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()));
+    let window = with_profile(app, builder)
         .title("Gangway Remote")
         .inner_size(1000.0, 700.0)
         .min_inner_size(480.0, 320.0)
@@ -94,22 +114,43 @@ pub async fn hand_off(
         .entry(label.clone())
         .or_default()
         .push(tab);
+    let find = || {
+        app.get_webview_window(&label)
+            .ok_or_else(|| "That window is closed.".to_string())
+    };
     let result = match to {
-        None => open_window(&app, &label, at_cursor).map_err(|e| e.to_string()),
-        Some(_) => match app.get_webview_window(&label) {
-            Some(target) => {
+        None => match open_window(&app, &label, at_cursor).map_err(|e| e.to_string()) {
+            Ok(()) => match find() {
+                Ok(target) => {
+                    let given = web::give(&app, &session_id, &target).await;
+                    if given.is_err() {
+                        let _ = target.destroy();
+                    }
+                    given
+                }
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        },
+        Some(_) => match find() {
+            Ok(target) => {
                 let _ = target.unminimize();
                 let _ = target.set_focus();
-                target
-                    .emit_to(&label, "handoff", ())
-                    .map_err(|e| e.to_string())
+                // Before the old window hears that it may close, which would close the page too.
+                match web::give(&app, &session_id, &target).await {
+                    Ok(()) => target
+                        .emit_to(&label, "handoff", ())
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                }
             }
-            None => Err("That window is closed.".into()),
+            Err(e) => Err(e),
         },
     };
     if result.is_err() {
         handoffs.0.lock().unwrap().remove(&label);
         sessions.give(&session_id, window.label());
+        let _ = web::give(&app, &session_id, &window).await;
     }
     result
 }

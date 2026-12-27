@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc" | "serial";
+export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc" | "serial" | "web";
 export type CredentialMode = "inherit" | "prompt" | "onepassword" | "bitwarden";
 /** Apps that keep passwords, and have an SSH agent. */
 export type Manager = "onepassword" | "bitwarden";
@@ -24,7 +24,7 @@ export interface Node {
   parentId: string | null;
   name: string;
   kind: Kind;
-  /** For a serial connection, the port's name. */
+  /** For a serial connection, the port's name. For a web page, its address. */
   host: string;
   port: number | null;
   credential: Credential;
@@ -130,7 +130,7 @@ export type DesktopInput =
 
 export type Answer = { text: string } | { confirm: boolean } | null;
 
-export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23, vnc: 5900, serial: 0 };
+export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23, vnc: 5900, serial: 0, web: 0 };
 
 /** Shown next to a connection's name. */
 export const badge = (kind: Kind) => (kind === "telnet" ? "TEL" : kind === "serial" ? "COM" : kind.toUpperCase());
@@ -263,6 +263,37 @@ export function openSession(
 ) {
   return invoke<void>("open_session", { sessionId, nodeId: node.id, quick: node.quick ? node : null, width, height, scale, ...channels(onEvent, onData) });
 }
+
+export type WebEvent = { type: "loading" } | { type: "loaded"; url: string } | { type: "focus" } | { type: "open"; url: string };
+export type WebAction = "back" | "forward" | "reload" | "focus" | { to: string };
+/** Where a web page goes in the window. It is drawn over whatever is there. */
+export interface WebPlace {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+export interface OpenedPage {
+  url: string;
+  /** There is a saved sign-in to fill in. */
+  fills: boolean;
+}
+const channel = <T>(onMessage: (message: T) => void) => {
+  const made = new Channel<T>();
+  made.onmessage = onMessage;
+  return made;
+};
+const which = (node: Node) => ({ nodeId: node.id, quick: node.quick ? node : null });
+export const webOpen = (sessionId: string, node: Node, place: WebPlace, onEvent: (event: WebEvent) => void) =>
+  invoke<OpenedPage>("web_open", { sessionId, ...which(node), place, events: channel(onEvent) });
+/** Null if the page is gone. */
+export const webAttach = (id: string, onEvent: (event: WebEvent) => void) => invoke<OpenedPage | null>("web_attach", { id, events: channel(onEvent) });
+export const webPlace = (id: string, place: WebPlace) => invoke("web_place", { id, place });
+export const webGo = (id: string, action: WebAction) => invoke("web_go", { id, action });
+/** Puts the saved sign-in into the page, and says what it did. */
+export const webFill = (id: string, node: Node, onEvent: OnEvent) => invoke<string>("web_fill", { id, ...which(node), events: channel(onEvent) });
+export const webClose = (id: string) => invoke("web_close", { id });
 
 /** Connects again now instead of when the wait is over. */
 export const retrySession = (id: string) => invoke<void>("session_retry", { id });

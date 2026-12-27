@@ -1,7 +1,7 @@
 // node --test e2e/quick.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseAddress } from "../src/quick.ts";
+import { parseAddress, shortAddress, webAddress } from "../src/quick.ts";
 
 const short = (text, preferred) => {
   const a = parseAddress(text, preferred);
@@ -31,6 +31,14 @@ test("knows a serial port by its name", () => {
   assert.equal(parseAddress("com3.example.test").kinds[0], "rdp");
 });
 
+test("knows a web page by its scheme", () => {
+  assert.deepEqual(parseAddress(" HTTPS://nas.test:5001/ui?a=1 "), { kinds: ["web"], host: "HTTPS://nas.test:5001/ui?a=1", port: null, username: "" });
+  assert.equal(webAddress("nas:5001"), "https://nas:5001");
+  assert.equal(webAddress(" http://nas "), "http://nas");
+  assert.equal(webAddress(" "), "");
+  assert.equal(shortAddress("https://nas:5001/"), "nas:5001");
+});
+
 test("refuses what can't be an address", () => {
-  for (const text of ["", "two words", "@srv", "srv:", "srv:0", "srv:70000", "srv:abc", "-srv", "a b@srv", "http://srv"]) assert.equal(parseAddress(text), null, text);
+  for (const text of ["", "two words", "@srv", "srv:", "srv:0", "srv:70000", "srv:abc", "-srv", "a b@srv", "http://", "https://a b", "ftp://srv"]) assert.equal(parseAddress(text), null, text);
 });

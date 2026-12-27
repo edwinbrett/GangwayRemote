@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::{
     count, custom_port, left_out, missing_note, node, nothing_note, password_note,
-    placeholder_note, plain, prompt, serial_note, split_port, Import,
+    placeholder_note, plain, prompt, serial_note, split_port, web_address, Import,
 };
 use crate::model::{
     AgentApp, CredentialConfig, CredentialMode, Flow, NodeKind, Parity, Serial, Tunnel,
@@ -145,11 +145,11 @@ fn kind(entry: &Value) -> Entry {
         "Telnet" | "74" => NodeKind::Telnet,
         "VNC" | "4" => NodeKind::Vnc,
         "Serial" | "75" => NodeKind::Serial,
+        "WebBrowser" | "5" => NodeKind::Web,
         _ => {
             let known = match name.as_str() {
                 "2" => "RDPFilename",
                 "3" => "CommandLine",
-                "5" => "WebBrowser",
                 "7" => "TeamViewer",
                 "8" => "Putty",
                 "9" => "Ftp",
@@ -247,6 +247,12 @@ fn read(entries: Vec<Value>) -> Result<Import, String> {
                 line if line.is_empty() => ("COM1".into(), None),
                 line => (line, None),
             },
+            NodeKind::Web => {
+                let (address, password) =
+                    web_address(&first(entry, &["WebBrowserUrl", "Url", "Host"]));
+                found.passwords += usize::from(password && !has_password(entry));
+                (address, None)
+            }
             NodeKind::Rdp => split_port(&first(entry, &["Url", "Host"])),
             NodeKind::Vnc => split_port(&first(entry, &["VNC.Host", "Host", "Url"])),
             _ => split_port(&first(entry, &["Terminal.Host", "Host", "Url"])),
@@ -277,6 +283,7 @@ fn read(entries: Vec<Value>) -> Result<Import, String> {
             let ports: &[&str] = match kind {
                 NodeKind::Rdp => &["HostPort"],
                 NodeKind::Vnc => &["VNC.Port"],
+                NodeKind::Web => &[],
                 _ => &["Terminal.HostPort"],
             };
             first(entry, ports).parse().ok()
@@ -377,6 +384,7 @@ fn credential(
             "RDP.UserName",
             "Terminal.Username",
             "VNC.MsUser",
+            "Web.UserName",
             "GroupDetails.UserName",
             "Credentials.UserName",
         ],
@@ -387,6 +395,7 @@ fn credential(
             "RDP.Domain",
             "Terminal.Domain",
             "VNC.MsDomain",
+            "Web.Domain",
             "GroupDetails.Domain",
             "Credentials.Domain",
         ],
@@ -435,6 +444,7 @@ fn goes_around(entry: &Value) -> bool {
         || yes(entry, "Terminal.UseSSHGateway")
         || !items(entry, "Terminal.SSHGateways").is_empty()
         || !get(entry, "Terminal.ProxyHost").is_empty()
+        || yes(entry, "Web.ProxyEnabled")
         || yes(entry, "UseVPN")
         || yes(entry, "VPN.Enabled")
 }
@@ -590,7 +600,9 @@ mod tests {
                     <PortForward><SourcePort>8080</SourcePort><Destination>web</Destination><DestinationPort>80</DestinationPort></PortForward>
                     <PortForward><Mode>Dynamic</Mode><SourcePort>1080</SourcePort></PortForward>
                   </PortForwards></Terminal></Connection>
-                <Connection><ConnectionType>WebBrowser</ConnectionType><Name>web</Name></Connection>
+                <Connection><ConnectionType>WebBrowser</ConnectionType><Name>web</Name><Url>http://me:s3cret@nas.test:5000/ui;a=1</Url>
+                  <Web><UserName>admin</UserName></Web></Connection>
+                <Connection><ConnectionType>PowerShell</ConnectionType><Name>script</Name></Connection>
                 <Connection><ConnectionType>RDPConfigured</ConnectionType><Name>empty</Name></Connection>
                 </ArrayOfConnection>"#,
             )
@@ -606,12 +618,18 @@ mod tests {
         let vnc = find(&import, "vnc");
         assert_eq!((vnc.port, vnc.notes.as_str()), (Some(5901), "Second floor"));
         assert!(vnc.view_only && !vnc.share_clipboard);
+        let web = find(&import, "web");
+        assert_eq!((web.kind, web.port), (NodeKind::Web, None));
+        assert_eq!(web.host, "http://me@nas.test:5000/ui;a=1");
+        assert_eq!(web.credential.username, "admin");
+        assert!(!format!("{import:?}").contains("s3cret"));
         let tunnels = &find(&import, "ssh").tunnels;
         assert_eq!(tunnels.len(), 1);
         assert_eq!((tunnels[0].local_port, tunnels[0].port), (8080, 80));
         let notes = import.notes.join("\n");
         for part in [
-            "Left out: 1 WebBrowser, 1 without an address.",
+            "Left out: 1 PowerShell, 1 without an address.",
+            "1 saved password was not imported",
             "1 connection uses a gateway, VPN or proxy",
             "1 tunnel was not imported",
             "1 serial connection uses parity",

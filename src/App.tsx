@@ -7,7 +7,7 @@ import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
 import { jumpOf } from "./jump";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
-import { looksLikeAddress, parseAddress, type QuickKind } from "./quick";
+import { looksLikeAddress, parseAddress, shortAddress, type QuickKind } from "./quick";
 import { hasTerminal, tasksFor } from "./tasks";
 import { TasksDialog } from "./TasksDialog";
 import { Workspace, type WorkspaceHandle } from "./Workspace";
@@ -68,10 +68,10 @@ export function App() {
   const quickConnect = (kind: QuickKind) => {
     const { host, port, username } = address!;
     const node = api.newNode(kind, null);
-    // Only an address says that it is a serial port, so it is no guess for the next one.
-    if (kind !== "serial") localStorage.setItem("quickKind", kind);
+    // Only an address says that it is one of these, so they are no guess for the next one.
+    if (kind !== "serial" && kind !== "web") localStorage.setItem("quickKind", kind);
     setFilter("");
-    workspace.current!.open({ ...node, name: username ? `${username}@${host}` : host, host, port, credential: { ...node.credential, mode: "prompt", username }, quick: true });
+    workspace.current!.open({ ...node, name: username ? `${username}@${host}` : kind === "web" ? shortAddress(host) : host, host, port, credential: { ...node.credential, mode: "prompt", username }, quick: true });
   };
 
   const commit = async (next: api.Node[], nextTasks = tasks) => {

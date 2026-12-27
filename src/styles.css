@@ -84,6 +84,15 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .show-files[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .session { position: absolute; --files: 0px; }
 .session[data-files="true"] { --files: clamp(260px, 44%, 480px); }
+.session.web { display: flex; flex-direction: column; }
+.session.web[hidden] { display: none; }
+.address { display: flex; flex: none; align-items: center; gap: 4px; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+.address .icon { border-color: transparent; background: none; }
+.address .icon:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.address input { flex: 1; }
+.address .fill { flex: none; }
+.session.web .message { flex: none; margin: 0; padding: 4px 12px; border-bottom: 1px solid var(--line); }
+.page { flex: 1; min-height: 0; }
 .divider { position: absolute; background: var(--line); touch-action: none; }
 .divider:hover, .divider:focus-visible, .divider:active { background: var(--accent-mark); outline: none; }
 .divider.row { cursor: col-resize; }

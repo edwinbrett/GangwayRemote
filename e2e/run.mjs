@@ -12,6 +12,7 @@ import { TASKS, testTasks } from "./tasks.mjs";
 import { testTunnels, TUNNEL_NODES } from "./tunnels.mjs";
 import { SERIAL_NODES, testSerial } from "./serial.mjs";
 import { testVnc, VNC_NODES } from "./vnc.mjs";
+import { testWeb, WEB_NODES } from "./web.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -46,6 +47,7 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   ...VNC_NODES,
   ...SERIAL_NODES,
   ...BITWARDEN_NODES,
+  ...WEB_NODES,
 ], tasks: TASKS }));
 
 const places = prepare(out);
@@ -71,7 +73,7 @@ const until = async (what, fn, ms = 10000) => {
 };
 
 // The browser slows down windows that happen to be covered, which would make timing depend on what else is on screen.
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333 --disable-features=CalculateNativeWinOcclusion", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
+const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0 --disable-features=CalculateNativeWinOcclusion" }, stdio: "ignore" });
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -80,12 +82,17 @@ const cdp = (method, params = {}) => new Promise((res, rej) => {
   waiting.set(id, { res, rej });
   ws.send(JSON.stringify({ id, method, params }));
 });
+/** Pages of the app's own windows ("ui"), or web pages in its tabs ("web"). Each is a browser that writes down its port. */
+const targets = async (profile = "ui") => {
+  const [port] = readFileSync(path.join(dataDir, profile, "EBWebView", "DevToolsActivePort"), "utf8").split("\n");
+  return (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page");
+};
 // Each window is a page with its own debugger. `ws` is the one being driven.
 const known = new Set();
 const newWindow = async () => {
   let page;
   try {
-    page = (await (await fetch("http://127.0.0.1:9333/json")).json()).find((t) => t.type === "page" && !known.has(t.id));
+    page = (await targets()).find((t) => !known.has(t.id));
   } catch {}
   if (!page) return;
   known.add(page.id);
@@ -579,7 +586,7 @@ try {
     await until("flood to finish", async () => (await screen()).includes("FLOOD-DONE"), 30000);
     const lines = [...(await screen()).matchAll(/flood line (\d+) -{24}/g)].map((m) => Number(m[1]));
     check("Detach: moving back in the middle of heavy output loses nothing", lines.length > 10 && lines.at(-1) === 59999 && lines.every((n, i) => !i || n === lines[i - 1] + 1), `lines ${lines[0]} to ${lines.at(-1)}`);
-    await until("empty window to close", async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1);
+    await until("empty window to close", async () => (await targets()).length === 1);
     check("Detach: the emptied window closes itself", sshWindow.readyState !== undefined);
 
     await dragTab("Older RDP", -80, 200);
@@ -753,7 +760,7 @@ try {
     check("Reconnect: Stop ends it", true);
     await js(`document.querySelector(".tab .close").click()`).catch(() => {});
     ws = mainWindow;
-    await until("window to close", async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1);
+    await until("window to close", async () => (await targets()).length === 1);
   });
 
   await step("reconnect-rdp", async () => {
@@ -817,7 +824,7 @@ try {
       use: (socket) => (ws = socket),
       logged: (from) => log.slice(from),
       documentFile: path.join(dataDir, "connections.json"),
-      onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+      onlyMainWindow: async () => (await targets()).length === 1,
     }));
 
   await step("broadcast", () =>
@@ -825,7 +832,7 @@ try {
       check, until, sleep, js, text, button, dialog, screen, shot, openNode, choose, dragTab, tabBox, click, space, newWindow, unsteadyLink, mainWindow,
       use: (socket) => (ws = socket),
       logged: (from) => log.slice(from),
-      onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+      onlyMainWindow: async () => (await targets()).length === 1,
     }));
 
   await step("jump", () => testJump({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, goodPicture, desktopBox, unsteadyLink, logged: (from) => log.slice(from) }));
@@ -835,7 +842,7 @@ try {
       check, until, sleep, js, text, press, click, cdp, button, dialog, notice, shot, openNode, choose, newWindow, unsteadyLink, withClipboard, quadrants, goodPicture, pixel, near, desktopBox, timeDesktop, mainWindow,
       use: (socket) => (ws = socket),
       logged: (from) => log.slice(from),
-      onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+      onlyMainWindow: async () => (await targets()).length === 1,
     }));
 
   await step("serial", () =>
@@ -845,16 +852,23 @@ try {
       documentFile: path.join(dataDir, "connections.json"),
     }));
 
+  await step("web", () =>
+    testWeb({
+      check, until, sleep, js, text, press, click, button, dialog, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow, targets,
+      use: (socket) => (ws = socket),
+      documentFile: path.join(dataDir, "connections.json"),
+    }));
+
   await step("tunnels", () =>
     testTunnels({
       check, until, js, text, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, mainWindow,
       use: (socket) => (ws = socket),
       documentFile: path.join(dataDir, "connections.json"),
-      onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+      onlyMainWindow: async () => (await targets()).length === 1,
     }));
 
   await step("files", () =>
-    testFiles({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, places, mainWindow, use: (socket) => (ws = socket) }));
+    testFiles({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, places, mainWindow, targets, use: (socket) => (ws = socket) }));
 
   await step("quit", async () => {
     await openNode("tel");

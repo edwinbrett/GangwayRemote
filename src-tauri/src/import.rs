@@ -134,6 +134,22 @@ fn custom_port(kind: NodeKind, port: Option<u16>) -> Option<u16> {
     port.filter(|p| *p != 0 && *p != kind.default_port())
 }
 
+/// The address of a web page, and whether a password had to be taken out of it.
+fn web_address(text: &str) -> (String, bool) {
+    let text = text.trim();
+    match crate::web::address(text) {
+        Ok(mut url) if url.password().is_some() => {
+            let _ = url.set_password(None);
+            (url.into(), true)
+        }
+        // As it was written, which may have a placeholder.
+        Ok(_) if text.contains("://") => (text.into(), false),
+        Ok(_) => (format!("https://{text}"), false),
+        Err(_) if text.contains('$') => (text.into(), false),
+        Err(_) => (String::new(), false),
+    }
+}
+
 /// Lines are `name:type:value`, and names are case-insensitive.
 fn rdp_settings(text: &str) -> HashMap<String, String> {
     text.lines()
@@ -225,7 +241,7 @@ fn placeholder_note(n: usize) -> String {
 }
 
 fn nothing_note() -> String {
-    "There are no RDP, VNC, SSH, Telnet or serial connections in this document.".into()
+    "There are no RDP, VNC, SSH, Telnet, serial or web connections in this document.".into()
 }
 
 type Object = HashMap<String, String>;
@@ -315,6 +331,7 @@ fn royal(text: &str) -> Result<Import, String> {
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let (mut passwords, mut gateways, mut lists, mut placeholders) = (0, 0, 0, 0);
     let mut missing = 0;
+    let mut web_passwords = 0;
     let mut settings = 0;
 
     // `inherited`: an enclosing folder says who signs in.
@@ -389,6 +406,7 @@ fn royal(text: &str) -> Result<Import, String> {
                 "RoyalSSHConnection" if yes(object, "IsTelnetConnection") => NodeKind::Telnet,
                 "RoyalSSHConnection" => NodeKind::Ssh,
                 "RoyalVNCConnection" => NodeKind::Vnc,
+                "RoyalWebConnection" => NodeKind::Web,
                 other => {
                     let short = other.strip_prefix("Royal").unwrap_or(other);
                     let short = short.strip_suffix("Connection").unwrap_or(short);
@@ -404,6 +422,11 @@ fn royal(text: &str) -> Result<Import, String> {
                     "" => ("COM1".into(), None),
                     name => (name.into(), None),
                 },
+                NodeKind::Web => {
+                    let (address, had_password) = web_address(uri);
+                    web_passwords += usize::from(had_password);
+                    (address, None)
+                }
                 _ => split_port(addresses.next().unwrap_or_default()),
             };
             if host.is_empty() {
@@ -420,7 +443,8 @@ fn royal(text: &str) -> Result<Import, String> {
                 .map(plain)
                 .filter(|n| !n.is_empty())
                 .collect();
-            if kind != NodeKind::Serial && addresses.next().is_some() {
+            // A semicolon can be part of a web address.
+            if !matches!(kind, NodeKind::Serial | NodeKind::Web) && addresses.next().is_some() {
                 lists += 1;
                 notes.push(format!("Addresses in Royal TS: {uri}"));
             }
@@ -462,6 +486,7 @@ fn royal(text: &str) -> Result<Import, String> {
         .iter()
         .filter(|c| !get(c, "Password").is_empty())
         .count();
+    passwords += web_passwords;
     let mut notes = Vec::new();
     if !skipped.is_empty() {
         notes.push(left_out(&skipped));
@@ -696,6 +721,29 @@ mod tests {
         assert!(!everything.contains("QUJDREVG"));
         assert!(everything.contains("1 saved password was not imported"));
         assert!(everything.contains("1 item uses credentials"));
+    }
+
+    #[test]
+    fn reads_web_pages() {
+        let xml = "<RTSZDocument>
+            <RoyalWebConnection><ID>1</ID><Name>nas</Name><URI>https://nas.test:5001/ui;a=1;b=2</URI>
+              <CredentialMode>2</CredentialMode><CredentialUsername>admin</CredentialUsername></RoyalWebConnection>
+            <RoyalWebConnection><ID>2</ID><Name>bare</Name><URI>router.test</URI></RoyalWebConnection>
+            <RoyalWebConnection><ID>3</ID><Name>secret</Name><URI>http://me:s3cret@x.test/</URI></RoyalWebConnection>
+            <RoyalWebConnection><ID>4</ID><Name>file</Name><URI>file:///c:/x</URI></RoyalWebConnection>
+            </RTSZDocument>";
+        let import = read(xml.as_bytes()).unwrap();
+        document(&import);
+        let nas = find(&import, "nas");
+        assert_eq!((nas.kind, nas.port), (NodeKind::Web, None));
+        assert_eq!(nas.host, "https://nas.test:5001/ui;a=1;b=2");
+        assert_eq!(nas.credential.username, "admin");
+        assert_eq!(find(&import, "bare").host, "https://router.test");
+        assert_eq!(find(&import, "secret").host, "http://me@x.test/");
+        let everything = serde_json::to_string(&import).unwrap();
+        assert!(!everything.contains("s3cret"));
+        assert!(everything.contains("1 saved password was not imported"));
+        assert!(everything.contains("1 without an address"));
     }
 
     #[test]

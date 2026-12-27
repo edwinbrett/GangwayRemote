@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useOverlay } from "./overlays";
 
 export function Menu({ x, y, opener, onClose, children }: {
   x: number;
@@ -16,6 +17,7 @@ export function Menu({ x, y, opener, onClose, children }: {
     setAt({ left: Math.min(x, window.innerWidth - width - 4), top: Math.min(y, window.innerHeight - height - 4) });
     ref.current!.querySelector<HTMLElement>("button:enabled")?.focus();
   }, [x, y]);
+  useOverlay(ref, at.left, at.top);
   useEffect(() => {
     const outside = (e: PointerEvent) => ![ref.current, opener].some((el) => el?.contains(e.target as globalThis.Node)) && onClose();
     window.addEventListener("pointerdown", outside, true);

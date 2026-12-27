@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Answer, Prompt } from "./api";
+import { useOverlay } from "./overlays";
 
 export function Dialog({ title, onCancel, onSubmit, children }: {
   title: string;
@@ -8,6 +9,7 @@ export function Dialog({ title, onCancel, onSubmit, children }: {
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  useOverlay(ref);
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();

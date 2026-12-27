@@ -3,7 +3,7 @@
   <img src="src/assets/logo-on-light.svg" alt="Gangway Remote" width="420">
 </picture>
 
-A desktop app for RDP, VNC, SSH, Telnet and serial sessions, with credentials from 1Password or Bitwarden. Built with Rust, Tauri 2, IronRDP and russh.
+A desktop app for RDP, VNC, SSH, Telnet and serial sessions and web pages, with credentials from 1Password or Bitwarden. Built with Rust, Tauri 2, IronRDP and russh.
 
 ## Run it
 
@@ -17,7 +17,7 @@ npm run tauri build    # installers in src-tauri/target/release/bundle
 
 Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
 
-End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP and VNC servers and stand-ins for `op`, `bw` and the SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
+End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw` and the SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
 ```
 node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
@@ -49,7 +49,7 @@ For keys that never leave Bitwarden, turn on **Settings > App settings > Enable 
 
 ## Quick connect
 
-Type an address in the search box to connect without saving: `server`, `user@server:2222`, `ssh://server` or `[2001:db8::1]:3389`. `COM3` or `/dev/ttyUSB0` opens a serial port at 9600 baud. Enter uses the protocol you used last, unless the address or port says otherwise. Right-click the tab to save the connection.
+Type an address in the search box to connect without saving: `server`, `user@server:2222`, `ssh://server` or `[2001:db8::1]:3389`. An address with `http://` or `https://` opens as a web page. `COM3` or `/dev/ttyUSB0` opens a serial port at 9600 baud. Enter uses the protocol you used last, unless the address or port says otherwise. Right-click the tab to save the connection.
 
 ## Jump hosts
 
@@ -72,6 +72,16 @@ For consoles of switches, routers and other devices on a serial port or USB adap
 **Break**, at the right of the tab strip, sends a break signal, which many devices need to reach their boot menu or recover a password. If a USB adapter is unplugged, the session reconnects when it comes back.
 
 On Windows, the console of a virtual machine works too: enter its named pipe, such as `\\.\pipe\myvm`. For Hyper-V, Gangway Remote has to run as administrator.
+
+## Web pages
+
+For the pages of routers, storage and other devices, or anything else you sign in to in a browser. Choose the type **Web** and enter the address; `https://` is assumed if you leave it out. Above the page are back, forward, reload and its address, which you can change. Links that ask for a window of their own open in a new tab.
+
+If the connection or its folder uses 1Password or Bitwarden, **Fill sign-in** puts the user name and password into the page's form for you to check and send. It only does so on the site the connection is for, not where a link or redirect has led since. The sign-in box that some devices show over the page isn't a form, and has to be typed in.
+
+Pages can't use this app's functions or see its data. They share cookies with each other, as in a browser, and stay signed in after a restart. To remove all of that, close the app and delete the `web` folder in `%LOCALAPPDATA%\app.gangwayremote.desktop`. For a device with a certificate of its own, the browser's warning is shown, and lets you go on.
+
+A page is hidden for a moment while a menu or dialog lies over it. Pages can't go through a jump host yet: set it to none for that connection, or add a tunnel to the page in an SSH connection and open `localhost` with that port.
 
 ## Tunnels
 
@@ -111,7 +121,7 @@ Downloads go to your Downloads folder and never replace a file there: a second `
 
 **Import from Royal TS, RDM or .rdp**, under the gear, reads `.rdp` files, Royal TS documents (`.rtsz`, `.rtsx`) and exports of Devolutions Remote Desktop Manager (`.rdm`, `.xml`, `.json`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
 
-Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Web and other kinds of connection are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings.
+Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Kinds of connection this app doesn't have are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings.
 
 Export from Remote Desktop Manager without a master key. It leaves out user names and domains unless **Credentials** is ticked; that also puts passwords in the file, so delete it after importing. Local SSH tunnels come across too. Gateways, VPNs and proxies don't, and the preview says how many connections use one.
 
@@ -132,6 +142,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/bitwarden.rs` | Calls to the `bw` CLI, and its session key |
 | `src-tauri/src/ssh_agent.rs` | Lists keys in the SSH agent of 1Password or Bitwarden and signs in with them |
+| `src-tauri/src/web.rs`, `src/WebPage.tsx` | Web pages, and filling in sign-ins |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys, and RDP and VNC certificates |
 | `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard. Each session runs on its own thread |
 
@@ -147,9 +158,10 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 - H.264 for RDP is decoded by Windows itself. On macOS and Linux, servers fall back to RemoteFX.
 - VNC doesn't do RealVNC's or UltraVNC's own sign-in, encryption without a certificate, or resizing the server's desktop to the window. Its clipboard carries only text in Western European characters; others arrive as question marks.
 - A serial line can't tell the device how large the terminal is, so full-screen programs assume 80 by 24 unless you set it there, for example with `stty rows 40 cols 120`.
+- Web pages in tabs are made for Windows. On macOS and Linux they haven't been tried; Linux needs X11 and can't move them to another window.
 - Telnet is unencrypted, and signs in through the terminal rather than with saved credentials.
 
 ## Roadmap
 
-- **Web pages** in tabs, and importing them from Royal TS and Remote Desktop Manager.
+- **Web pages through jump hosts.**
 - **Management and sharing**: Hyper-V, PowerShell, Windows services and events, encrypted shared files and an installer.

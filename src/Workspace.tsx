@@ -6,7 +6,9 @@ import * as layouts from "./layout";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { SessionView, type Handle } from "./SessionView";
+import { shortAddress } from "./quick";
 import { hasTerminal, tasksFor } from "./tasks";
+import { WebPage } from "./WebPage";
 
 const STRIP = 36;
 /** How far a pressed tab moves before it counts as a drag. */
@@ -438,6 +440,26 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
       {state.tabs.map((tab) => {
         const pane = layouts.paneOf(state.layout, tab.id)!;
         const visible = pane.active === tab.id;
+        if (tab.node.kind === "web") {
+          return (
+            <WebPage
+              key={`${tab.id} ${tab.version}`}
+              node={tab.node}
+              resume={tab.resume}
+              visible={visible}
+              dragging={!!drag}
+              focused={visible && pane.id === state.focused}
+              style={box(body(place.get(pane.id)!))}
+              onFocus={() => change((old) => ({ ...old, focused: layouts.paneOf(old.layout, tab.id)?.id ?? old.focused }))}
+              onHandle={(handle) => (handle ? handles.current.set(tab.id, handle) : handles.current.delete(tab.id))}
+              onState={(next) => change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, state: next } : t)) }))}
+              onOpen={(url) => {
+                const node = api.newNode("web", null);
+                open({ ...node, name: shortAddress(url), host: url, credential: { ...node.credential, mode: "prompt" }, quick: true });
+              }}
+            />
+          );
+        }
         return (
           <SessionView
             key={`${tab.id} ${tab.version}`}

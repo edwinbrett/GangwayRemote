@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import * as api from "./api";
 import { folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
+import { shortAddress, webAddress } from "./quick";
 
-const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial" };
+const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial", web: "Web" };
 
 const MANAGERS: Record<api.Manager, { name: string; scheme: string; example: string }> = {
   onepassword: { name: "1Password", scheme: "op://", example: "op://Vault/Item/password" },
@@ -47,6 +48,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
   };
   const isFolder = draft.kind === "folder";
   const isSerial = draft.kind === "serial";
+  const isWeb = draft.kind === "web";
   const showKey = draft.kind === "ssh" || isFolder;
   const inherited = folderJump(nodes, draft);
   const servers = nodes
@@ -73,7 +75,8 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
     };
     try {
       const tunnels = draft.tunnels.map((t) => ({ ...t, host: t.host.trim() }));
-      await onSave({ ...draft, tunnels, credential, name: draft.name.trim() || draft.host.trim(), host: draft.host.trim() });
+      const host = isWeb ? webAddress(draft.host) : draft.host.trim();
+      await onSave({ ...draft, tunnels, credential, name: draft.name.trim() || (isWeb ? shortAddress(host) : host), host });
     } catch (e) {
       setError(String(e));
     }
@@ -84,7 +87,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
       {!isFolder && (
         <fieldset className="segments">
           <legend>Type</legend>
-          {(["rdp", "vnc", "ssh", "telnet", "serial"] as const).map((kind) => (
+          {(["rdp", "vnc", "ssh", "telnet", "serial", "web"] as const).map((kind) => (
             <label key={kind}>
               <input type="radio" name="kind" checked={draft.kind === kind} onChange={() => set({ kind })} />
               {KIND_LABEL[kind]}
@@ -93,7 +96,13 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         </fieldset>
       )}
       {isSerial && <SerialPort name={draft.host} serial={draft.serial} onName={(host) => set({ host })} onChange={(change) => set({ serial: { ...draft.serial, ...change } })} />}
-      {!isFolder && !isSerial && (
+      {isWeb && (
+        <label>
+          Address
+          <input required autoFocus spellCheck={false} placeholder="https://router.example.com" value={draft.host} onChange={(e) => set({ host: e.target.value })} />
+        </label>
+      )}
+      {!isFolder && !isSerial && !isWeb && (
         <div className="row">
           <label className="grow">
             Host name or IP address
@@ -108,7 +117,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
       <div className="row">
         <label className="grow">
           Name
-          <input required={isFolder} autoFocus={isFolder} placeholder={isFolder ? "" : draft.host} value={draft.name} onChange={(e) => set({ name: e.target.value })} />
+          <input required={isFolder} autoFocus={isFolder} placeholder={isFolder ? "" : isWeb ? shortAddress(draft.host) : draft.host} value={draft.name} onChange={(e) => set({ name: e.target.value })} />
         </label>
         <label className="grow">
           Folder
@@ -123,18 +132,20 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         </label>
       </div>
 
-      {!isSerial && <label>
+      {/* Pages can't use one yet, so all there is to choose is to go without the folder's. */}
+      {!isSerial && (!isWeb || inherited || draft.jump) && <label>
         Jump host
         {/* Without a folder there is nothing to inherit, so both ways to say "none" are the same. */}
         <select value={draft.jump ?? (draft.parentId ? "inherit" : "")} onChange={(e) => set({ jump: e.target.value === "inherit" ? null : e.target.value })}>
           {draft.parentId && <option value="inherit">Same as the folder ({inherited ? inherited.name : "none"})</option>}
           <option value="">None, connect directly</option>
-          {servers.map((s) => (
+          {servers.filter((s) => !isWeb || s.id === draft.jump).map((s) => (
             <option key={s.id} value={s.id}>
               {s.path}
             </option>
           ))}
         </select>
+        {isWeb && draft.jump !== "" && <span className="muted">Web pages can't go through a jump host yet. Choose None to open it directly.</span>}
       </label>}
 
       {draft.kind !== "telnet" && !isSerial && (
@@ -145,7 +156,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
               <option value="inherit">Use the folder's credentials</option>
               <option value="onepassword">1Password</option>
               <option value="bitwarden">Bitwarden</option>
-              <option value="prompt">Ask when connecting</option>
+              <option value="prompt">{isWeb ? "Type them in the page" : "Ask when connecting"}</option>
             </select>
           </label>
           {manager && (
@@ -155,7 +166,8 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
           )}
           {credential.mode === "onepassword" && picking && <OnePasswordPicker onPick={pick} />}
           {credential.mode === "bitwarden" && picking && <BitwardenPicker onPick={pick} />}
-          {credential.mode !== "inherit" && (
+          {isWeb && manager && <p className="muted">Fill sign-in, above the page, puts them into its form.</p>}
+          {credential.mode !== "inherit" && !(isWeb && !manager) && (
             <>
               <div className="row">
                 <label className="grow">
@@ -216,7 +228,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         </label>
       )}
       {draft.kind === "ssh" && <Tunnels tunnels={draft.tunnels} onChange={(tunnels) => set({ tunnels })} />}
-      {!isFolder && (
+      {!isFolder && !isWeb && (
         <label className="check">
           <input type="checkbox" checked={draft.autoReconnect} onChange={(e) => set({ autoReconnect: e.target.checked })} />
           Reconnect by itself if the connection drops

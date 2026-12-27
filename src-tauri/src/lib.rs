@@ -6,9 +6,13 @@ mod session;
 mod ssh_agent;
 mod store;
 mod trust;
+mod web;
 mod windows;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use model::{
     is_bw_ref, is_op_ref, AgentApp, CredentialConfig, CredentialMode, Document, Node, NodeKind,
@@ -229,6 +233,7 @@ async fn run_session(
     }
     let mut credentials = match node.kind {
         NodeKind::Folder => return Err("Folders can't be opened.".into()),
+        NodeKind::Web => return Err("Web pages have no session.".into()),
         NodeKind::Telnet | NodeKind::Serial => None,
         NodeKind::Ssh | NodeKind::Rdp | NodeKind::Vnc => {
             let name = if node.name.is_empty() {
@@ -290,6 +295,30 @@ async fn run_session(
     }
 }
 
+type SignIn = (Node, CredentialConfig);
+
+/// A connection with who signs in, and the jump hosts on the way to it.
+fn find_node(
+    app: &AppHandle,
+    id: &str,
+    // A connection that isn't saved, from quick connect.
+    quick: Option<Node>,
+) -> Result<(Node, CredentialConfig, Vec<SignIn>), String> {
+    let state = app.state::<CurrentDocument>();
+    let document = state.0.lock().unwrap();
+    let (node, credential) = match (document.node(id), quick) {
+        (Some(node), _) => (node.clone(), document.effective_credential(id)),
+        (None, Some(node)) => (node.clone(), node.credential),
+        (None, None) => return Err("That connection no longer exists.".into()),
+    };
+    let jumps = document
+        .jumps(&node)?
+        .into_iter()
+        .map(|jump| (jump.clone(), document.effective_credential(&jump.id)))
+        .collect();
+    Ok((node, credential, jumps))
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Each one is a named argument in the UI's call.
 async fn open_session(
@@ -297,7 +326,6 @@ async fn open_session(
     window: WebviewWindow,
     session_id: String,
     node_id: String,
-    // A connection that isn't saved, from quick connect.
     quick: Option<Node>,
     width: u16,
     height: u16,
@@ -305,21 +333,7 @@ async fn open_session(
     events: Channel<SessionEvent>,
     data: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
-    let (node, credential, jumps) = {
-        let state = app.state::<CurrentDocument>();
-        let document = state.0.lock().unwrap();
-        let (node, credential) = match (document.node(&node_id), quick) {
-            (Some(node), _) => (node.clone(), document.effective_credential(&node_id)),
-            (None, Some(node)) => (node.clone(), node.credential),
-            (None, None) => return Err("That connection no longer exists.".into()),
-        };
-        let jumps: Vec<_> = document
-            .jumps(&node)?
-            .into_iter()
-            .map(|jump| (jump.clone(), document.effective_credential(&jump.id)))
-            .collect();
-        (node, credential, jumps)
-    };
+    let (node, credential, jumps) = find_node(&app, &node_id, quick)?;
     if node.host.trim().is_empty() {
         return Err("This connection has no host name.".into());
     }
@@ -452,31 +466,40 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // The override keeps test data away from real connections.
-            let dir = match std::env::var_os("GANGWAY_DATA_DIR") {
-                Some(dir) => dir.into(),
+            let other = std::env::var_os("GANGWAY_DATA_DIR").map(PathBuf::from);
+            let browsing = match &other {
+                Some(dir) => dir.clone(),
+                None => app.path().app_local_data_dir()?,
+            };
+            app.manage(web::Profile(browsing.join("web")));
+            app.manage(windows::UiProfile(other.as_ref().map(|d| d.join("ui"))));
+            let dir = match other {
+                Some(dir) => dir,
                 None => {
                     let dir = app.path().app_config_dir()?;
                     store::carry_over(dir.with_file_name(OLD_IDENTIFIER), dir, DOCUMENT_FILE)
                 }
             };
             app.manage(Store::new(dir)?);
-            if let Some(window) = app.get_webview_window(windows::MAIN) {
-                windows::use_sharp_icons(&window);
-            }
             app.manage(CurrentDocument(Mutex::default()));
             app.manage(Sessions::default());
             app.manage(windows::Handoffs::default());
             app.manage(trust::TrustLock::default());
+            // Last, because it uses all of these.
+            windows::open_main(app.handle())?;
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Destroyed => {
                 window.state::<Sessions>().window_gone(window.label());
+                web::window_gone(window.label());
                 // The other windows have no connection list of their own.
                 if window.label() == windows::MAIN {
                     window.app_handle().exit(0);
                 }
             }
+            WindowEvent::Moved(_) => web::window_moved(window.label()),
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             load_document,
@@ -519,6 +542,12 @@ pub fn run() {
             windows::window_under_cursor,
             windows::other_windows,
             answer_prompt,
+            web::web_open,
+            web::web_attach,
+            web::web_place,
+            web::web_go,
+            web::web_fill,
+            web::web_close,
         ])
         .run(tauri::generate_context!())
         .expect("Gangway Remote failed to start");

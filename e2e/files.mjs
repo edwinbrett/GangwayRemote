@@ -37,7 +37,7 @@ const same = (a, b) => existsSync(a) && existsSync(b) && readFileSync(a).equals(
 /** Every path below a folder, for comparing. */
 const tree = (folder) => readdirSync(folder, { recursive: true }).map((p) => p.replaceAll("\\", "/")).sort().join();
 
-export async function testFiles({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, places, mainWindow, use }) {
+export async function testFiles({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, places, targets, mainWindow, use }) {
   const { home, local, downloads } = places;
   const at = `document.querySelector(".session:not([hidden]) .files")`;
   const names = () => js(`[...(${at}?.querySelectorAll(".file") ?? [])].map((f) => f.dataset.name).join()`);
@@ -197,7 +197,7 @@ export async function testFiles({ check, until, js, text, press, button, dialog,
   check("Files: a transfer carries on when its tab moves to another window", same(path.join(home, "slow.bin"), path.join(downloads, "slow.bin")), (await transfers())[0]);
   await js(`document.querySelector(".tab .close").click()`).catch(() => {});
   use(mainWindow);
-  await until("window to close", async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1);
+  await until("window to close", async () => (await targets()).length === 1);
 
   const link = await unsteadyLink(2322, 2222);
   await signIn("dropssh");

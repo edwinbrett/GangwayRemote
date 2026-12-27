@@ -17,12 +17,14 @@ pub enum NodeKind {
     Vnc,
     /// The port's name is in `host`.
     Serial,
+    /// The whole address is in `host`.
+    Web,
 }
 
 impl NodeKind {
     pub fn default_port(self) -> u16 {
         match self {
-            NodeKind::Folder | NodeKind::Serial => 0,
+            NodeKind::Folder | NodeKind::Serial | NodeKind::Web => 0,
             NodeKind::Rdp => 3389,
             NodeKind::Ssh => 22,
             NodeKind::Telnet => 23,
@@ -313,6 +315,14 @@ impl Document {
             }
         }
         for node in &self.nodes {
+            if node.kind == NodeKind::Web
+                && crate::web::address(&node.host).is_ok_and(|url| url.password().is_some())
+            {
+                return Err(format!(
+                    "Leave the password out of the address of \"{}\".",
+                    node.name
+                ));
+            }
             let serial = &node.serial;
             if serial.baud == 0
                 || !(5..=8).contains(&serial.data_bits)
@@ -504,6 +514,16 @@ mod tests {
         n.credential.password_ref = "hunter2".into();
         let err = doc(vec![n]).validate().unwrap_err();
         assert!(!err.contains("hunter2"));
+    }
+
+    #[test]
+    fn rejects_a_password_in_a_web_address_without_leaking_it() {
+        let mut web = node("web", None, NodeKind::Web);
+        web.host = "https://me:hunter2@nas.test/".into();
+        let err = doc(vec![web.clone()]).validate().unwrap_err();
+        assert!(!err.contains("hunter2"));
+        web.host = "https://me@nas.test/".into();
+        doc(vec![web]).validate().unwrap();
     }
 
     #[test]
