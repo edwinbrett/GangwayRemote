@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import * as api from "./api";
+import { BroadcastDialog } from "./BroadcastDialog";
 import * as layouts from "./layout";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
@@ -19,6 +20,8 @@ interface Tab {
   files?: api.FilesView;
   /** To run once it is connected. */
   command?: string;
+  /** Gets what is typed in the others that have this, and the other way round. */
+  broadcast?: boolean;
   /** Changes when the view has to start over with the same tab. */
   version: number;
 }
@@ -77,6 +80,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   const [menu, setMenu] = useState<{ tab: string; x: number; y: number } | null>(null);
   const [taskMenu, setTaskMenu] = useState<{ tab: string; x: number; y: number; opener: HTMLElement | null; tasks: api.Task[] } | null>(null);
   const [asking, setAsking] = useState<{ task: api.Task; on: string; run: () => void } | null>(null);
+  const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<{ title: string; text: string } | null>(null);
   const [closing, setClosing] = useState(0);
   const element = useRef<HTMLDivElement>(null);
@@ -85,10 +89,11 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   const latest = useRef(state);
   latest.current = state;
 
-  /** Keeps the focus on a pane that exists. */
+  /** Keeps the focus on a pane that exists, and ends a broadcast with one session left. */
   const change = (work: (old: State) => State) =>
     setState((old) => {
-      const next = work(old);
+      let next = work(old);
+      if (next.tabs.filter((t) => t.broadcast).length === 1) next = { ...next, tabs: next.tabs.map((t) => ({ ...t, broadcast: false })) };
       const all = layouts.panes(next.layout);
       return all.some((p) => p.id === next.focused) ? next : { ...next, focused: all[0].id };
     });
@@ -109,10 +114,21 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   };
 
   const open = (node: api.Node, command?: string) => add({ id: crypto.randomUUID(), node, command, state: "connecting", version: 0 });
-  const askFirst = (task: api.Task, node: api.Node, run: () => void) => (task.confirm ? setAsking({ task, on: node.name || node.host, run }) : run());
+  /** This session, or all that are broadcast to if it is one of them. */
+  const alongside = (id: string) => {
+    const group = latest.current.tabs.filter((t) => t.broadcast).map((t) => t.id);
+    return group.includes(id) ? group : [id];
+  };
+  const setBroadcast = (which: (tab: Tab) => boolean) =>
+    change((old) => ({ ...old, tabs: old.tabs.map((t) => ({ ...t, broadcast: t.state === "connected" && hasTerminal(t.node.kind) && which(t) })) }));
+  const askFirst = (task: api.Task, { id, node }: { id?: string; node: api.Node }, run: () => void) => {
+    const count = id ? alongside(id).length : 1;
+    if (task.confirm) setAsking({ task, on: count > 1 ? `${count} sessions` : node.name || node.host, run });
+    else run();
+  };
   useImperativeHandle(ref, () => ({
     open: (node) => open(node),
-    openAndRun: (node, task) => askFirst(task, node, () => open(node, task.command)),
+    openAndRun: (node, task) => askFirst(task, { node }, () => open(node, task.command)),
   }));
 
   const showTasks = async (tab: Tab, x: number, y: number, opener: HTMLElement | null = null) => {
@@ -126,9 +142,10 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   const runTask = (id: string, task: api.Task) => {
     const tab = latest.current.tabs.find((t) => t.id === id);
     if (!tab) return;
-    askFirst(task, tab.node, () => {
+    askFirst(task, tab, () => {
       select(id);
-      handles.current.get(id)?.run(task.command);
+      // As typing it would.
+      for (const target of alongside(id)) handles.current.get(target)?.run(task.command);
     });
   };
 
@@ -307,6 +324,9 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
     change((old) => ({ ...old, layout: layouts.setRatio(old.layout, split.id, split.ratio + step) }));
   };
 
+  const terminals = state.tabs.filter((t) => hasTerminal(t.node.kind));
+  const broadcasting = state.tabs.filter((t) => t.broadcast).length;
+  const menuTab = menu && state.tabs.find((t) => t.id === menu.tab);
   const menuNode = menu && state.tabs.find((t) => t.id === menu.tab)?.node;
   const menuPane = menu && layouts.paneOf(state.layout, menu.tab);
   const place = new Map(measured.panes.map(({ pane, rect }) => [pane.id, rect]));
@@ -335,6 +355,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                   id={`tab-${id}`}
                   className={`tab ${tab.state}`}
                   data-active={active}
+                  data-broadcast={!!tab.broadcast}
                   data-dragging={drag?.tab.id === id}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -344,7 +365,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                   }}
                 >
                   <button role="tab" aria-selected={active} onPointerDown={(e) => press(e, tab)} onClick={() => select(id)} onAuxClick={(e) => e.button === 1 && remove(id)}>
-                    <span className="dot" aria-label={tab.state} />
+                    <span className="dot" aria-label={tab.broadcast ? `${tab.state}, broadcasting` : tab.state} />
                     {tab.node.name}
                   </button>
                   <button className="close" aria-label={`Close ${tab.node.name}`} onClick={() => remove(id)}>
@@ -353,9 +374,14 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                 </div>
               );
             })}
-            {front && hasTerminal(front.node.kind) && (
+            {front && (broadcasting > 0 || hasTerminal(front.node.kind)) && (
               <div className="tools">
-                <button
+                {(broadcasting > 0 || terminals.length > 1) && (
+                  <button className="show-broadcast" data-on={broadcasting > 0} title={broadcasting ? "Go back to typing in one session" : "Type in several sessions at once"} onClick={() => (broadcasting ? setBroadcast(() => false) : setChoosing(true))}>
+                    {broadcasting ? `Stop broadcast (${broadcasting})` : "Broadcast"}
+                  </button>
+                )}
+                {hasTerminal(front.node.kind) && <button
                   className="show-tasks"
                   aria-haspopup="menu"
                   aria-expanded={taskMenu?.tab === front.id}
@@ -367,7 +393,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                   }}
                 >
                   Tasks
-                </button>
+                </button>}
                 {front.node.kind === "ssh" && (
                   <button className="show-files" aria-pressed={!!front.files?.open} title="Files on this server" onClick={() => toggleFiles(front.id)}>
                     Files
@@ -387,6 +413,10 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
             node={tab.node}
             resume={tab.resume}
             command={tab.command}
+            broadcast={!!tab.broadcast}
+            onTyped={(data) => {
+              for (const id of alongside(tab.id)) if (id !== tab.id) handles.current.get(id)?.type(data);
+            }}
             visible={visible}
             focused={visible && pane.id === state.focused}
             style={box(body(place.get(pane.id)!))}
@@ -394,7 +424,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
             onFiles={(files) => setFiles(tab.id, () => files)}
             onFocus={() => change((old) => ({ ...old, focused: layouts.paneOf(old.layout, tab.id)?.id ?? old.focused }))}
             onHandle={(handle) => (handle ? handles.current.set(tab.id, handle) : handles.current.delete(tab.id))}
-            onState={(next) => change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, state: next } : t)) }))}
+            onState={(next) => change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, state: next, broadcast: t.broadcast && next === "connected" } : t)) }))}
           />
         );
       })}
@@ -439,6 +469,15 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
               Run task…
             </button>
           )}
+          {menuTab && hasTerminal(menuTab.node.kind) && (broadcasting > 0 || terminals.length > 1) && (
+            <button
+              role="menuitem"
+              disabled={broadcasting > 0 && menuTab.state !== "connected"}
+              onClick={() => (broadcasting ? setBroadcast((t) => (t.id === menuTab.id ? !t.broadcast : !!t.broadcast)) : setChoosing(true))}
+            >
+              {!broadcasting ? "Broadcast input…" : menuTab.broadcast ? "Leave broadcast" : "Join broadcast"}
+            </button>
+          )}
           <button role="menuitem" disabled={menuPane.tabs.length < 2} onClick={() => arrange((l) => layouts.splitPane(l, menuPane.id, "right", menu.tab), menu.tab)}>
             Split right
           </button>
@@ -472,6 +511,24 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
             </button>
           )}
         </Menu>
+      )}
+      {choosing && (
+        <BroadcastDialog
+          choices={terminals.map((t) => ({
+            id: t.id,
+            name: t.node.name || t.node.host,
+            host: t.node.host,
+            connected: t.state === "connected",
+            visible: layouts.paneOf(state.layout, t.id)?.active === t.id,
+          }))}
+          onStart={(ids) => {
+            setChoosing(false);
+            setBroadcast((t) => ids.includes(t.id));
+            const active = focusedPane?.active;
+            if (active) select(ids.includes(active) ? active : ids[0]);
+          }}
+          onClose={() => setChoosing(false)}
+        />
       )}
       {asking && (
         <Dialog

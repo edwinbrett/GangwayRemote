@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import * as api from "./api";
+import { inputFor, isTyped } from "./broadcast";
 import { FilePanel } from "./FilePanel";
 import { PromptDialog } from "./PromptDialog";
 import { SCANCODES } from "./scancodes";
@@ -14,6 +15,8 @@ export interface Handle {
   release: () => Promise<api.Resume>;
   /** Types commands into the terminal, if it is connected. */
   run: (command: string) => void;
+  /** Takes input that was typed in another terminal, if it is connected. */
+  type: (data: string) => void;
 }
 
 /** A new session gets a command once its output has been quiet this long, or after the limit. */
@@ -26,12 +29,16 @@ interface Props {
   resume?: api.Resume;
   /** To run once, as soon as the session is ready. */
   command?: string;
+  /** Shares its input with other sessions, which has to be plain to see. */
+  broadcast: boolean;
   /** On screen: the front tab of its pane. */
   visible: boolean;
   /** In the pane being used. Only this one takes the keyboard and shows dialogs. */
   focused: boolean;
   onState: (state: api.Status["state"]) => void;
   onFocus: () => void;
+  /** Something was typed or pasted here, and has been sent. */
+  onTyped: (data: string) => void;
   onHandle: (handle: Handle | null) => void;
   files: api.FilesView;
   onFiles: (files: api.FilesView) => void;
@@ -44,7 +51,7 @@ export function SessionView({ style, ...props }: Props) {
   // Outlives an attempt, so that a failed sign-in doesn't lose it and a reconnect doesn't repeat it.
   const pending = useRef(props.resume ? props.resume.command : props.command);
   return (
-    <div className="session" hidden={!props.visible} data-files={props.files.open} style={style} onPointerDownCapture={props.onFocus}>
+    <div className="session" hidden={!props.visible} data-files={props.files.open} data-broadcast={props.broadcast} style={style} onPointerDownCapture={props.onFocus}>
       <Attempt key={attempt} {...props} pending={pending} resume={attempt ? undefined : props.resume} onRetry={() => setAttempt((n) => n + 1)} />
     </div>
   );
@@ -56,7 +63,7 @@ const STARTING: api.Status = { state: "connecting", message: "Connecting…", er
 const ended = (transfers: api.Transfer[]) =>
   transfers.map((t) => (api.underWay(t) ? { ...t, state: "failed" as const, error: "The connection ended." } : t));
 
-function Attempt({ node, resume, pending, visible, focused, files, onFiles, onState, onFocus, onHandle, onRetry }: Omit<Props, "style" | "command"> & { pending: React.RefObject<string | undefined>; onRetry: () => void }) {
+function Attempt({ node, resume, pending, visible, focused, files, onFiles, onState, onFocus, onTyped, onHandle, onRetry }: Omit<Props, "style" | "command" | "broadcast"> & { pending: React.RefObject<string | undefined>; onRetry: () => void }) {
   const [status, setStatus] = useState(resume?.status ?? STARTING);
   // The same, but never behind, for handing over.
   const latest = useRef(status);
@@ -79,7 +86,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
     let settling = 0;
     update({ state: latest.current.state });
 
-    const view = (node.kind === "rdp" ? startDesktop : startTerminal)(surface.current!, id);
+    const view = node.kind === "rdp" ? startDesktop(surface.current!, id) : startTerminal(surface.current!, id, onTyped);
     focus.current = view.focus;
     view.enable(latest.current.state === "connected");
 
@@ -151,6 +158,9 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
       focus: view.focus,
       run: (command) => {
         if (latest.current.state === "connected" && !leaving) view.run(command);
+      },
+      type: (data) => {
+        if (latest.current.state === "connected" && !leaving) view.type(data);
       },
       release: async () => {
         leaving = true;
@@ -257,6 +267,8 @@ interface View {
   focus: () => void;
   /** Types commands and presses Enter. */
   run: (command: string) => void;
+  /** Sends input typed elsewhere. */
+  type: (data: string) => void;
   /** Off while there is no connection, so that nothing typed reaches the next one. */
   enable: (on: boolean) => void;
   contents: () => Promise<api.Resume["screen"]>;
@@ -279,7 +291,7 @@ function watchSize(element: HTMLElement, delay: number, callback: () => void) {
   };
 }
 
-function startTerminal(element: HTMLElement, id: string): View {
+function startTerminal(element: HTMLElement, id: string, onTyped: (data: string) => void): View {
   const terminal = new Terminal({
     fontFamily: '"Cascadia Mono", Menlo, "DejaVu Sans Mono", Consolas, monospace',
     fontSize: 14,
@@ -292,7 +304,11 @@ function startTerminal(element: HTMLElement, id: string): View {
   terminal.loadAddon(serialize);
   terminal.open(element);
   fit.fit();
-  terminal.onData((data) => api.sessionInput(id, data));
+  let running = false;
+  terminal.onData((data) => {
+    api.sessionInput(id, data);
+    if (!running && isTyped(data)) onTyped(data);
+  });
   terminal.onResize(({ cols, rows }) => api.sessionResize(id, cols, rows));
   terminal.attachCustomKeyEventHandler((event) => {
     // Ctrl+C copies only when text is selected. Paste is left to the browser.
@@ -311,8 +327,15 @@ function startTerminal(element: HTMLElement, id: string): View {
     run: (command) => {
       // As a paste, so that a shell that supports it takes several lines as one, and a password
       // prompt from the first can't swallow the rest.
+      // Whoever runs it decides where else it runs.
+      running = true;
       terminal.paste(command.trimEnd());
+      running = false;
       api.sessionInput(id, "\r");
+    },
+    type: (data) => {
+      api.sessionInput(id, inputFor(data, terminal.modes));
+      terminal.scrollToBottom();
     },
     enable: (on) => void (terminal.options.disableStdin = !on),
     contents: async () => {
@@ -480,6 +503,7 @@ function startDesktop(element: HTMLElement, id: string): View {
     },
     focus: () => canvas.focus(),
     run: () => {},
+    type: () => {},
     enable: (on) => {
       enabled = on;
       // It may have had the focus all along, and the session has to know.

@@ -5,6 +5,7 @@
   --raised: light-dark(#ffffff, #28313d);
   --line: light-dark(#c6d2e1, #384454);
   --text: light-dark(#18222e, #e2e9f2);
+  --broadcast: light-dark(#b45309, #f0a63a);
   --muted: light-dark(#54647a, #98a7ba);
   --accent: #076ae1;
   --on-accent: #ffffff;
@@ -73,6 +74,10 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .tab.closed .dot { border-color: var(--danger); }
 .tools { position: sticky; right: 0; display: flex; flex: none; gap: 6px; margin-left: auto; padding: 4px 6px; background: var(--panel); }
 .tools button { padding: 2px 10px; }
+.show-broadcast[data-on="true"], .show-broadcast[data-on="true"]:hover { border-color: var(--broadcast); background: var(--broadcast); color: light-dark(#fff, #221400); }
+.tab[data-broadcast="true"] { box-shadow: inset 0 -3px var(--broadcast); }
+.tab[data-broadcast="true"] .dot { border-color: var(--broadcast); background: var(--broadcast); }
+.session[data-broadcast="true"]::after { position: absolute; z-index: 1; inset: 0; border: 2px solid var(--broadcast); content: ""; pointer-events: none; }
 .show-files[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .session { position: absolute; --files: 0px; }
 .session[data-files="true"] { --files: clamp(260px, 44%, 480px); }
@@ -157,6 +162,7 @@ pre.code { max-height: 220px; margin: 0; padding: 8px; overflow: auto; border-ra
 .tasks { max-height: 300px; margin: 0; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 6px; list-style: none; }
 .tasks li { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
 .tasks li + li { border-top: 1px solid var(--line); }
+.tasks label { flex: 1; min-width: 0; }
 .tasks .name, .tasks .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
 .picker ul { max-height: 170px; margin: 0; padding: 0; overflow: auto; list-style: none; }

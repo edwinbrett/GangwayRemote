@@ -15,7 +15,7 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # installers in src-tauri/target/release/bundle
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs` for the pane layout, typed addresses and tasks.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs` for the pane layout, typed addresses, tasks and broadcast input.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and stand-ins for `op` and the 1Password SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
@@ -50,6 +50,12 @@ When a working connection drops, the tab counts down and connects again by itsel
 A task is one or more saved commands. Add them under **Tasks** in the gear menu, and offer each one on every SSH and Telnet connection, on everything in a folder, or on a single connection. Run them from **Tasks** at the right of a session's tab strip or from the tab's menu. Right-clicking an SSH connection in the list can connect and run one as soon as the shell is ready.
 
 The commands are typed into the terminal, followed by Enter, so whatever is in the foreground there gets them, after anything already typed on the line. A reconnect doesn't run them again. They are saved as plain text, so leave passwords out.
+
+## Broadcast input
+
+With two or more SSH or Telnet sessions in a window, **Broadcast** at the right of the tab strip types in several of them at once. It starts with the ones on screen, and you can add others. What you type or paste in any of them goes to all, and a task run in one runs in all. Sessions that take part have an orange border and tab, and **Stop broadcast** ends it with one click.
+
+A session that loses its connection or moves to another window leaves the broadcast, and doesn't rejoin by itself. Mouse clicks aren't copied.
 
 ## Files
 

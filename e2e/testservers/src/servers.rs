@@ -90,6 +90,9 @@ impl server::Handler for Ssh {
         if d == b"P" {
             // As shells do that take pasted text as one piece.
             s.data(c, b"\x1b[?2004hPASTE-ON\r\n".to_vec())?;
+        } else if d == b"Q" {
+            // Asks the terminal what it is.
+            s.data(c, b"\x1b[c".to_vec())?;
         } else if d == [4] {
             s.data(c, b"bye\r\n".to_vec())?;
             s.close(c)?;
