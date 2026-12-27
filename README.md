@@ -1,0 +1,49 @@
+# Session Manager
+
+A desktop app for RDP, SSH and Telnet sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
+
+## Run it
+
+Needs Rust, Node.js and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
+
+```
+npm install
+npm run tauri dev      # development, with live reload
+npm run tauri build    # installers in src-tauri/target/release/bundle
+```
+
+Unit tests: `cargo test --lib` in `src-tauri`.
+
+End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and a stand-in `op`. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
+
+```
+node e2e/run.mjs src-tauri/target/debug/session-manager.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
+```
+
+Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link.
+
+## 1Password
+
+Install the [1Password CLI](https://www.1password.dev/cli/get-started/) and turn on **Settings > Developer > Integrate with 1Password CLI** in the 1Password app. In a connection or folder, set **Credentials** to **1Password** and choose an item.
+
+Only `op://` references are saved. Secrets are read when you connect. Saving a plain password is refused.
+
+## How it fits together
+
+| Path | Purpose |
+|---|---|
+| `src/` | React UI: tree, tabs, editor, terminal and RDP canvas |
+| `src-tauri/src/model.rs` | Saved document, validation and credential inheritance |
+| `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
+| `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
+| `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |
+| `src-tauri/src/session/` | One module per protocol, plus the RDP clipboard. Each session runs on its own thread |
+
+Connections are saved in the system's app config folder (`%APPDATA%\app.sessionmanager.desktop` on Windows). Set `SESSION_MANAGER_DATA_DIR` to use another folder, for example when testing.
+
+## Limits
+
+- RDP has no audio, drive sharing, RD Gateway or multi-monitor support yet.
+- The RDP clipboard carries plain text and images, not files or formatted text. Turn it off per connection for servers you don't trust: they can read whatever you copy while their desktop has the focus.
+- H.264 for RDP is decoded by Windows itself. On macOS and Linux, servers fall back to RemoteFX.
+- Telnet is unencrypted, and signs in through the terminal rather than with saved credentials.

@@ -1,0 +1,245 @@
+import { useState } from "react";
+import * as api from "./api";
+import { Dialog } from "./PromptDialog";
+
+const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet" };
+
+/** Every folder except the node itself and anything inside it. */
+function folderChoices(nodes: api.Node[], self: string) {
+  const inside = (id: string | null): boolean => {
+    for (let at = id; at; at = nodes.find((n) => n.id === at)?.parentId ?? null) if (at === self) return true;
+    return false;
+  };
+  return nodes.filter((n) => n.kind === "folder" && !inside(n.id));
+}
+
+export function Editor({ node, nodes, isNew, onSave, onClose }: {
+  node: api.Node;
+  nodes: api.Node[];
+  isNew: boolean;
+  onSave: (node: api.Node) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState(node);
+  const [picking, setPicking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const set = (change: Partial<api.Node>) => setDraft((d) => ({ ...d, ...change }));
+  const setCredential = (change: Partial<api.Credential>) =>
+    setDraft((d) => ({ ...d, credential: { ...d.credential, ...change } }));
+  const { credential } = draft;
+  const isFolder = draft.kind === "folder";
+  const showKey = draft.kind === "ssh" || isFolder;
+  const showDomain = draft.kind === "rdp" || isFolder;
+
+  const save = async () => {
+    try {
+      await onSave({ ...draft, name: draft.name.trim() || draft.host.trim(), host: draft.host.trim() });
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <Dialog title={`${isNew ? "New" : "Edit"} ${isFolder ? "folder" : "connection"}`} onCancel={onClose} onSubmit={save}>
+      {!isFolder && (
+        <fieldset className="segments">
+          <legend>Type</legend>
+          {(["rdp", "ssh", "telnet"] as const).map((kind) => (
+            <label key={kind}>
+              <input type="radio" name="kind" checked={draft.kind === kind} onChange={() => set({ kind })} />
+              {KIND_LABEL[kind]}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {!isFolder && (
+        <div className="row">
+          <label className="grow">
+            Host name or IP address
+            <input required autoFocus spellCheck={false} value={draft.host} onChange={(e) => set({ host: e.target.value })} />
+          </label>
+          <label className="port">
+            Port
+            <input type="number" min={1} max={65535} placeholder={String(api.DEFAULT_PORT[draft.kind])} value={draft.port ?? ""} onChange={(e) => set({ port: e.target.value ? Number(e.target.value) : null })} />
+          </label>
+        </div>
+      )}
+      <div className="row">
+        <label className="grow">
+          Name
+          <input required={isFolder} autoFocus={isFolder} placeholder={isFolder ? "" : draft.host} value={draft.name} onChange={(e) => set({ name: e.target.value })} />
+        </label>
+        <label className="grow">
+          Folder
+          <select value={draft.parentId ?? ""} onChange={(e) => set({ parentId: e.target.value || null })}>
+            <option value="">Top level</option>
+            {folderChoices(nodes, draft.id).map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {draft.kind !== "telnet" && (
+        <>
+          <label>
+            Credentials
+            <select value={credential.mode} onChange={(e) => setCredential({ mode: e.target.value as api.CredentialMode })}>
+              <option value="inherit">Use the folder's credentials</option>
+              <option value="onepassword">1Password</option>
+              <option value="prompt">Ask when connecting</option>
+            </select>
+          </label>
+          {credential.mode === "onepassword" && (
+            <button type="button" onClick={() => setPicking((p) => !p)}>
+              {picking ? "Close 1Password list" : "Choose from 1Password…"}
+            </button>
+          )}
+          {credential.mode === "onepassword" && picking && (
+            <OnePasswordPicker
+              onPick={(change) => {
+                setCredential(change);
+                setPicking(false);
+              }}
+            />
+          )}
+          {credential.mode !== "inherit" && (
+            <>
+              <div className="row">
+                <label className="grow">
+                  User name
+                  <input autoComplete="off" spellCheck={false} value={credential.username} onChange={(e) => setCredential({ username: e.target.value })} />
+                </label>
+                {showDomain && (
+                  <label className="grow">
+                    Domain (RDP)
+                    <input spellCheck={false} value={credential.domain} onChange={(e) => setCredential({ domain: e.target.value })} />
+                  </label>
+                )}
+              </div>
+              {credential.mode === "onepassword" && (
+                <label>
+                  Password reference
+                  <input spellCheck={false} pattern="op://.+" title="A 1Password reference that starts with op://" placeholder="op://Vault/Item/password" value={credential.passwordRef} onChange={(e) => setCredential({ passwordRef: e.target.value })} />
+                </label>
+              )}
+              {showKey && (
+                <label>
+                  SSH private key
+                  <input spellCheck={false} placeholder="File path or op:// reference (optional)" value={credential.privateKey} onChange={(e) => setCredential({ privateKey: e.target.value })} />
+                </label>
+              )}
+            </>
+          )}
+        </>
+      )}
+      {draft.kind === "rdp" && (
+        <label className="check">
+          <input type="checkbox" checked={draft.shareClipboard} onChange={(e) => set({ shareClipboard: e.target.checked })} />
+          Share the clipboard with this computer
+        </label>
+      )}
+      <label>
+        Notes
+        <textarea rows={2} value={draft.notes} onChange={(e) => set({ notes: e.target.value })} />
+      </label>
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+        </p>
+      )}
+      <footer>
+        <button type="button" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="primary">Save</button>
+      </footer>
+    </Dialog>
+  );
+}
+
+function OnePasswordPicker({ onPick }: { onPick: (change: Partial<api.Credential>) => void }) {
+  const [vaults, setVaults] = useState<api.OpEntry[] | null>(null);
+  const [vault, setVault] = useState("");
+  const [items, setItems] = useState<api.OpItem[]>([]);
+  const [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pick = (item: string) =>
+    run(async () => {
+      const fields = await api.opFields(vault, item);
+      const username = fields.find((f) => f.purpose === "USERNAME") ?? fields.find((f) => f.label === "username");
+      const password = fields.find((f) => f.purpose === "PASSWORD") ?? fields.find((f) => f.label === "password");
+      const key = fields.find((f) => f.type === "SSHKEY");
+      if (!password && !key) throw new Error("That item has no password or SSH key.");
+      onPick({
+        ...(username && { username: username.reference }),
+        passwordRef: password?.reference ?? "",
+        privateKey: key ? `${key.reference}?ssh-format=openssh` : "",
+      });
+    });
+
+  const shown = items.filter((i) => i.title.toLowerCase().includes(filter.toLowerCase()));
+  return (
+    <div className="picker">
+      {!vaults ? (
+        <button type="button" disabled={busy} onClick={() => run(async () => setVaults(await api.opVaults()))}>
+          {busy ? "Waiting for 1Password…" : "Unlock and list vaults"}
+        </button>
+      ) : (
+        <div className="row">
+          <select
+            aria-label="Vault"
+            value={vault}
+            onChange={(e) => {
+              const id = e.target.value;
+              setVault(id);
+              setItems([]);
+              if (id) run(async () => setItems(await api.opItems(id)));
+            }}
+          >
+            <option value="">Choose a vault</option>
+            {vaults.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+              </option>
+            ))}
+          </select>
+          <input aria-label="Filter items" placeholder="Filter items" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        </div>
+      )}
+      {vault && (
+        <ul>
+          {shown.map((i) => (
+            <li key={i.id}>
+              <button type="button" disabled={busy} onClick={() => pick(i.id)}>
+                {i.title}
+              </button>
+            </li>
+          ))}
+          {!busy && !error && shown.length === 0 && <li className="muted">No matching items.</li>}
+        </ul>
+      )}
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

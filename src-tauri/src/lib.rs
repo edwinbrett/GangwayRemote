@@ -1,0 +1,259 @@
+mod model;
+mod onepassword;
+mod session;
+mod store;
+mod trust;
+
+use std::sync::{Arc, Mutex};
+
+use model::{is_op_ref, CredentialConfig, CredentialMode, Document, NodeKind};
+use session::{Answer, RdpInput, Running, SessionCommand, SessionEvent, SessionIo, Sessions};
+use store::Store;
+use tauri::{
+    ipc::{Channel, InvokeResponseBody},
+    AppHandle, Manager, State,
+};
+use tokio::sync::Notify;
+use zeroize::Zeroizing;
+
+const DOCUMENT_FILE: &str = "connections.json";
+
+struct CurrentDocument(Mutex<Document>);
+
+/// Credentials ready to use. Dropped, and wiped, when the session ends.
+pub struct Credentials {
+    pub username: String,
+    pub domain: String,
+    pub password: Option<Zeroizing<String>>,
+    pub private_key: Option<Zeroizing<String>>,
+}
+
+#[tauri::command]
+fn load_document(store: State<Store>, current: State<CurrentDocument>) -> Result<Document, String> {
+    let document: Document = store.load(DOCUMENT_FILE)?.unwrap_or_default();
+    document.validate()?;
+    *current.0.lock().unwrap() = document.clone();
+    Ok(document)
+}
+
+#[tauri::command]
+fn save_document(
+    document: Document,
+    store: State<Store>,
+    current: State<CurrentDocument>,
+) -> Result<(), String> {
+    document.validate()?;
+    let mut current = current.0.lock().unwrap();
+    store.save(DOCUMENT_FILE, &document)?;
+    *current = document;
+    Ok(())
+}
+
+#[tauri::command]
+async fn op_vaults() -> Result<Vec<onepassword::Vault>, String> {
+    onepassword::vaults().await
+}
+
+#[tauri::command]
+async fn op_items(vault: String) -> Result<Vec<onepassword::Item>, String> {
+    onepassword::items(&vault).await
+}
+
+#[tauri::command]
+async fn op_fields(vault: String, item: String) -> Result<Vec<onepassword::Field>, String> {
+    onepassword::fields(&vault, &item).await
+}
+
+async fn resolve_credentials(
+    config: CredentialConfig,
+    io: &SessionIo,
+) -> Result<Credentials, String> {
+    if config.mode == CredentialMode::OnePassword {
+        io.status("Waiting for 1Password…");
+    }
+    let mut username = if is_op_ref(&config.username) {
+        onepassword::read(&config.username).await?.to_string()
+    } else {
+        config.username
+    };
+    let password = match config.mode {
+        CredentialMode::OnePassword if !config.password_ref.is_empty() => {
+            Some(onepassword::read(&config.password_ref).await?)
+        }
+        _ => None,
+    };
+    let private_key = if config.private_key.is_empty() {
+        None
+    } else if is_op_ref(&config.private_key) {
+        Some(onepassword::read(&config.private_key).await?)
+    } else {
+        let text = tokio::fs::read_to_string(&config.private_key)
+            .await
+            .map_err(|e| format!("The private key {} can't be read: {e}", config.private_key))?;
+        Some(Zeroizing::new(text))
+    };
+    if username.is_empty() {
+        username = io
+            .ask_text("Sign in", "User name", false)
+            .await
+            .ok_or("Cancelled.")?;
+    }
+    Ok(Credentials {
+        username,
+        domain: config.domain,
+        password,
+        private_key,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // Each one is a named argument in the UI's call.
+async fn open_session(
+    app: AppHandle,
+    session_id: String,
+    node_id: String,
+    width: u16,
+    height: u16,
+    scale: u16,
+    events: Channel<SessionEvent>,
+    data: Channel<InvokeResponseBody>,
+) -> Result<(), String> {
+    let (node, credential) = {
+        let state = app.state::<CurrentDocument>();
+        let document = state.0.lock().unwrap();
+        let node = document
+            .node(&node_id)
+            .cloned()
+            .ok_or("That connection no longer exists.")?;
+        let credential = document.effective_credential(&node_id);
+        (node, credential)
+    };
+    if node.host.trim().is_empty() {
+        return Err("This connection has no host name.".into());
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let cancel = Arc::new(Notify::new());
+    let running = Running {
+        commands: tx,
+        cancel: cancel.clone(),
+    };
+    app.state::<Sessions>()
+        .running
+        .lock()
+        .unwrap()
+        .insert(session_id.clone(), running);
+    let io = SessionIo {
+        app: app.clone(),
+        events,
+        data,
+    };
+
+    // A thread each: IronRDP's futures can't move between threads, and decoding its graphics
+    // would otherwise hold up other sessions.
+    std::thread::spawn(move || {
+        tauri::async_runtime::block_on(async move {
+            let host = node.host.trim();
+            let port = node.effective_port();
+            let size = (width, height);
+            let work = async {
+                io.status(format!("Connecting to {host}…"));
+                match node.kind {
+                    NodeKind::Telnet => session::telnet::run(host, port, size, &io, &mut rx).await,
+                    NodeKind::Ssh => {
+                        let credentials = resolve_credentials(credential, &io).await?;
+                        session::ssh::run(host, port, credentials, size, &io, &mut rx).await
+                    }
+                    NodeKind::Rdp => {
+                        let credentials = resolve_credentials(credential, &io).await?;
+                        let share = node.share_clipboard;
+                        session::rdp::run(host, port, credentials, size, scale, share, &io, &mut rx)
+                            .await
+                    }
+                    NodeKind::Folder => Err("Folders can't be opened.".into()),
+                }
+            };
+            let result = tokio::select! {
+                result = work => result,
+                _ = cancel.notified() => Ok(()),
+            };
+            app.state::<Sessions>()
+                .running
+                .lock()
+                .unwrap()
+                .remove(&session_id);
+            io.event(SessionEvent::Closed {
+                error: result.err(),
+            });
+        })
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn session_input(id: String, data: String, sessions: State<Sessions>) {
+    sessions.send(&id, SessionCommand::Input(data.into_bytes()));
+}
+
+#[tauri::command]
+fn session_resize(id: String, width: u16, height: u16, scale: u16, sessions: State<Sessions>) {
+    let command = SessionCommand::Resize {
+        width,
+        height,
+        scale,
+    };
+    sessions.send(&id, command);
+}
+
+#[tauri::command]
+fn session_ack(id: String, bytes: usize, sessions: State<Sessions>) {
+    sessions.send(&id, SessionCommand::Ack(bytes));
+}
+
+#[tauri::command]
+fn session_rdp_input(id: String, input: RdpInput, sessions: State<Sessions>) {
+    sessions.send(&id, SessionCommand::Rdp(input));
+}
+
+#[tauri::command]
+fn close_session(id: String, sessions: State<Sessions>) {
+    sessions.close(&id);
+}
+
+#[tauri::command]
+fn answer_prompt(id: String, answer: Answer, sessions: State<Sessions>) {
+    sessions.answer(&id, answer);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            // The override keeps test data away from real connections.
+            let dir = match std::env::var_os("SESSION_MANAGER_DATA_DIR") {
+                Some(dir) => dir.into(),
+                None => app.path().app_config_dir()?,
+            };
+            app.manage(Store::new(dir)?);
+            app.manage(CurrentDocument(Mutex::default()));
+            app.manage(Sessions::default());
+            app.manage(trust::TrustLock::default());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_document,
+            save_document,
+            op_vaults,
+            op_items,
+            op_fields,
+            open_session,
+            session_input,
+            session_resize,
+            session_ack,
+            session_rdp_input,
+            close_session,
+            answer_prompt,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Session Manager failed to start");
+}
