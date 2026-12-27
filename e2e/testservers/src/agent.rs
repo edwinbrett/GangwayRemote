@@ -33,8 +33,24 @@ fn keys() -> &'static [Key] {
     })
 }
 
+/// One that is in no agent, but in the vault of the stand-in for Bitwarden.
+fn vault_key() -> &'static PrivateKey {
+    static KEY: OnceLock<PrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap())
+}
+
+pub fn write_vault_key() {
+    if let Some(dir) = std::env::var_os("FAKE_BW") {
+        let pem = vault_key().to_openssh(russh::keys::ssh_key::LineEnding::LF).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join("key"), pem.as_bytes()).unwrap();
+    }
+}
+
 /// The key's name, and whether it lets this user in.
 pub fn look_up(key: &PublicKey, user: &str) -> (&'static str, bool) {
+    if vault_key().public_key().key_data() == key.key_data() {
+        return ("Vault key", user == "vault");
+    }
     keys().iter().find(|k| k.key.public_key().key_data() == key.key_data()).map_or(("unknown", false), |k| (k.name, k.user == user))
 }
 

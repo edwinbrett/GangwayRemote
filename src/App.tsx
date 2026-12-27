@@ -28,6 +28,7 @@ export function App() {
   const [menu, setMenu] = useState<{ node: api.Node | null; button?: "plus" | "gear"; x: number; y: number } | null>(null);
   const [taskMenu, setTaskMenu] = useState<{ node: api.Node; x: number; y: number } | null>(null);
   const [managing, setManaging] = useState(false);
+  const [vaultOpen, setVaultOpen] = useState(false);
   const plus = useRef<HTMLButtonElement>(null);
   const gear = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -124,6 +125,10 @@ export function App() {
 
   const buttonMenu = (button: "plus" | "gear") => {
     const box = { plus, gear }[button].current!.getBoundingClientRect();
+    if (button === "gear") {
+      setVaultOpen(false);
+      api.bitwardenUnlocked().then(setVaultOpen, () => {});
+    }
     setMenu(menu?.button === button ? null : { node: null, button, x: box.x, y: box.bottom + 4 });
   };
 
@@ -318,6 +323,11 @@ export function App() {
               <button role="menuitem" onClick={() => setManaging(true)}>
                 Tasks
               </button>
+              {vaultOpen && (
+                <button role="menuitem" onClick={() => api.bitwardenLock()}>
+                  Lock Bitwarden
+                </button>
+              )}
             </>
           )}
         </Menu>

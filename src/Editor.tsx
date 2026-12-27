@@ -5,6 +5,12 @@ import { Dialog } from "./PromptDialog";
 
 const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial" };
 
+const MANAGERS: Record<api.Manager, { name: string; scheme: string; example: string }> = {
+  onepassword: { name: "1Password", scheme: "op://", example: "op://Vault/Item/password" },
+  bitwarden: { name: "Bitwarden", scheme: "bw://", example: "Choose an item to fill this in" },
+};
+const isManager = (value: string): value is api.Manager => value in MANAGERS;
+
 /** Every folder except the node itself and anything inside it. */
 function folderChoices(nodes: api.Node[], self: string) {
   const inside = (id: string | null): boolean => {
@@ -24,13 +30,21 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(node);
-  const [keySource, setKeySource] = useState<"none" | "agent" | "file">(node.credential.sshAgent ? "agent" : node.credential.privateKey ? "file" : "none");
+  const [keySource, setKeySource] = useState<"none" | "file" | api.Manager>(node.credential.sshAgent ? node.credential.agentApp : node.credential.privateKey ? "file" : "none");
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (change: Partial<api.Node>) => setDraft((d) => ({ ...d, ...change }));
   const setCredential = (change: Partial<api.Credential>) =>
     setDraft((d) => ({ ...d, credential: { ...d.credential, ...change } }));
   const { credential } = draft;
+  const manager = isManager(credential.mode) ? MANAGERS[credential.mode] : null;
+  /** References to another password manager would be left behind unseen. */
+  const setMode = (mode: api.CredentialMode) => {
+    const others = isManager(mode) ? Object.entries(MANAGERS).filter(([id]) => id !== mode).map(([, m]) => m.scheme) : [];
+    const keep = (value: string) => (others.some((scheme) => value.startsWith(scheme)) ? "" : value);
+    setCredential({ mode, username: keep(credential.username), passwordRef: keep(credential.passwordRef), privateKey: keep(credential.privateKey) });
+    setPicking(false);
+  };
   const isFolder = draft.kind === "folder";
   const isSerial = draft.kind === "serial";
   const showKey = draft.kind === "ssh" || isFolder;
@@ -41,11 +55,19 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
     .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
   const showDomain = draft.kind === "rdp" || isFolder;
 
+  const pick = (change: Partial<api.Credential>) => {
+    setCredential(change);
+    // An item with only a password leaves the choice of key alone.
+    if (change.privateKey) setKeySource("file");
+    setPicking(false);
+  };
+
   const save = async () => {
-    const agent = keySource === "agent";
+    const agent = isManager(keySource);
     const credential = {
       ...draft.credential,
       sshAgent: agent,
+      agentApp: agent ? keySource : "onepassword",
       ...(!agent && { agentKey: "", agentKeyName: "" }),
       ...(keySource !== "file" && { privateKey: "" }),
     };
@@ -119,27 +141,20 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         <>
           <label>
             Credentials
-            <select value={credential.mode} onChange={(e) => setCredential({ mode: e.target.value as api.CredentialMode })}>
+            <select value={credential.mode} onChange={(e) => setMode(e.target.value as api.CredentialMode)}>
               <option value="inherit">Use the folder's credentials</option>
               <option value="onepassword">1Password</option>
+              <option value="bitwarden">Bitwarden</option>
               <option value="prompt">Ask when connecting</option>
             </select>
           </label>
-          {credential.mode === "onepassword" && (
+          {manager && (
             <button type="button" onClick={() => setPicking((p) => !p)}>
-              {picking ? "Close 1Password list" : "Choose from 1Password…"}
+              {picking ? `Close ${manager.name} list` : `Choose from ${manager.name}…`}
             </button>
           )}
-          {credential.mode === "onepassword" && picking && (
-            <OnePasswordPicker
-              onPick={(change) => {
-                setCredential(change);
-                // An item with only a password leaves the choice of key alone.
-                if (change.privateKey) setKeySource("file");
-                setPicking(false);
-              }}
-            />
-          )}
+          {credential.mode === "onepassword" && picking && <OnePasswordPicker onPick={pick} />}
+          {credential.mode === "bitwarden" && picking && <BitwardenPicker onPick={pick} />}
           {credential.mode !== "inherit" && (
             <>
               <div className="row">
@@ -154,27 +169,34 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
                   </label>
                 )}
               </div>
-              {credential.mode === "onepassword" && (
+              {manager && (
                 <label>
                   Password reference
-                  <input spellCheck={false} pattern="op://.+" title="A 1Password reference that starts with op://" placeholder="op://Vault/Item/password" value={credential.passwordRef} onChange={(e) => setCredential({ passwordRef: e.target.value })} />
+                  <input spellCheck={false} pattern={`${manager.scheme}.+`} title={`A ${manager.name} reference that starts with ${manager.scheme}`} placeholder={manager.example} value={credential.passwordRef} onChange={(e) => setCredential({ passwordRef: e.target.value })} />
                 </label>
               )}
               {showKey && (
                 <label>
                   SSH key
-                  <select value={keySource} onChange={(e) => setKeySource(e.target.value as typeof keySource)}>
+                  <select
+                    value={keySource}
+                    onChange={(e) => {
+                      setKeySource(e.target.value as typeof keySource);
+                      setCredential({ agentKey: "", agentKeyName: "" });
+                    }}
+                  >
                     <option value="none">None</option>
-                    <option value="agent">1Password SSH agent</option>
+                    <option value="onepassword">1Password SSH agent</option>
+                    <option value="bitwarden">Bitwarden SSH agent</option>
                     <option value="file">Private key file or reference</option>
                   </select>
                 </label>
               )}
-              {showKey && keySource === "agent" && <AgentKeyChoice credential={credential} onChange={setCredential} />}
+              {showKey && isManager(keySource) && <AgentKeyChoice key={keySource} app={keySource} credential={credential} onChange={setCredential} />}
               {showKey && keySource === "file" && (
                 <label>
                   Private key
-                  <input required spellCheck={false} placeholder="File path or op:// reference" value={credential.privateKey} onChange={(e) => setCredential({ privateKey: e.target.value })} />
+                  <input required spellCheck={false} placeholder={`File path or ${manager?.scheme ?? "op://"} reference`} value={credential.privateKey} onChange={(e) => setCredential({ privateKey: e.target.value })} />
                 </label>
               )}
             </>
@@ -307,7 +329,7 @@ function Tunnels({ tunnels, onChange }: { tunnels: api.Tunnel[]; onChange: (tunn
   );
 }
 
-function AgentKeyChoice({ credential, onChange }: { credential: api.Credential; onChange: (change: Partial<api.Credential>) => void }) {
+function AgentKeyChoice({ app, credential, onChange }: { app: api.Manager; credential: api.Credential; onChange: (change: Partial<api.Credential>) => void }) {
   const [keys, setKeys] = useState<api.AgentKey[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
@@ -315,21 +337,21 @@ function AgentKeyChoice({ credential, onChange }: { credential: api.Credential; 
   useEffect(() => {
     let current = true;
     setError(null);
-    api.agentKeys().then(
+    api.agentKeys(app).then(
       (found) => current && setKeys(found),
       (e) => current && setError(String(e)),
     );
     return () => {
       current = false;
     };
-  }, [tries]);
+  }, [tries, app]);
 
   const { agentKey, agentKeyName } = credential;
   const missing = agentKey && !keys?.some((k) => k.fingerprint === agentKey);
   return (
     <>
       <label>
-        Key in 1Password
+        {`Key in ${MANAGERS[app].name}`}
         <select
           value={agentKey}
           onChange={(e) => onChange({ agentKey: e.target.value, agentKeyName: keys?.find((k) => k.fingerprint === e.target.value)?.name ?? (e.target.value && agentKeyName) })}
@@ -343,7 +365,7 @@ function AgentKeyChoice({ credential, onChange }: { credential: api.Credential; 
           ))}
         </select>
       </label>
-      {keys?.length === 0 && <p className="muted">The agent offered no keys. Unlock 1Password, then open this again.</p>}
+      {keys?.length === 0 && <p className="muted">The agent offered no keys. Unlock {MANAGERS[app].name}, then open this again.</p>}
       {error && (
         <>
           <p className="warning" role="alert">
@@ -355,6 +377,92 @@ function AgentKeyChoice({ credential, onChange }: { credential: api.Credential; 
         </>
       )}
     </>
+  );
+}
+
+/** More than this is quicker to find by typing. */
+const MOST_ITEMS = 200;
+
+function BitwardenPicker({ onPick }: { onPick: (change: Partial<api.Credential>) => void }) {
+  const [items, setItems] = useState<api.BitwardenItem[] | null>(null);
+  const [locked, setLocked] = useState(false);
+  const [password, setPassword] = useState("");
+  const [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const list = async (unlockWith?: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (unlockWith !== undefined) await api.bitwardenUnlock(unlockWith);
+      const found = await api.bitwardenItems();
+      setItems(found);
+      setLocked(!found);
+      setPassword("");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shown = (items ?? []).filter((i) => `${i.name} ${i.detail}`.toLowerCase().includes(filter.toLowerCase()));
+  return (
+    <div className="picker">
+      {!items && !locked && (
+        <button type="button" disabled={busy} onClick={() => list()}>
+          {busy ? "Waiting for Bitwarden…" : "List items"}
+        </button>
+      )}
+      {locked && (
+        <div className="row">
+          <input
+            className="grow"
+            type="password"
+            autoFocus
+            autoComplete="off"
+            aria-label="Bitwarden master password"
+            placeholder="Master password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              // It would save the connection.
+              e.preventDefault();
+              if (!busy) list(password);
+            }}
+          />
+          <button type="button" disabled={busy} onClick={() => list(password)}>
+            {busy ? "Unlocking…" : "Unlock"}
+          </button>
+        </div>
+      )}
+      {items && (
+        <>
+          <input autoFocus aria-label="Filter items" placeholder="Filter items" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <ul>
+            {shown.slice(0, MOST_ITEMS).map((i) => (
+              <li key={i.id}>
+                <button
+                  type="button"
+                  onClick={() => onPick({ ...(i.username && { username: i.username }), passwordRef: i.password, ...(i.privateKey && { privateKey: i.privateKey }) })}
+                >
+                  {i.name} <span className="muted">{i.privateKey ? "SSH key" : i.detail}</span>
+                </button>
+              </li>
+            ))}
+            {shown.length === 0 && <li className="muted">{items.length ? "No matching items." : "No logins or SSH keys in this vault."}</li>}
+            {shown.length > MOST_ITEMS && <li className="muted">Type to find the other {shown.length - MOST_ITEMS}.</li>}
+          </ul>
+        </>
+      )}
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -1,3 +1,4 @@
+mod bitwarden;
 mod import;
 mod model;
 mod onepassword;
@@ -9,7 +10,9 @@ mod windows;
 
 use std::sync::{Arc, Mutex};
 
-use model::{is_op_ref, CredentialConfig, CredentialMode, Document, Node, NodeKind};
+use model::{
+    is_bw_ref, is_op_ref, AgentApp, CredentialConfig, CredentialMode, Document, Node, NodeKind,
+};
 use session::{
     retry,
     route::{Hop, Route},
@@ -42,7 +45,7 @@ pub struct Credentials {
     pub private_key: Option<Zeroizing<String>>,
     /// For the private key.
     pub passphrase: Option<Zeroizing<String>>,
-    /// Use the 1Password SSH agent.
+    /// Use an SSH agent.
     pub agent: Option<ssh_agent::Choice>,
 }
 
@@ -103,8 +106,43 @@ async fn op_fields(vault: String, item: String) -> Result<Vec<onepassword::Field
 }
 
 #[tauri::command]
-async fn agent_keys() -> Result<Vec<ssh_agent::KeyInfo>, String> {
-    ssh_agent::list().await
+async fn agent_keys(app: AgentApp) -> Result<Vec<ssh_agent::KeyInfo>, String> {
+    ssh_agent::list(app).await
+}
+
+/// `None` if the vault has to be unlocked first.
+#[tauri::command]
+async fn bitwarden_items() -> Result<Option<Vec<bitwarden::Entry>>, String> {
+    bitwarden::entries().await
+}
+
+#[tauri::command]
+async fn bitwarden_unlock(password: String) -> Result<(), String> {
+    bitwarden::unlock(&Zeroizing::new(password)).await
+}
+
+#[tauri::command]
+async fn bitwarden_lock() {
+    bitwarden::lock().await;
+}
+
+#[tauri::command]
+fn bitwarden_unlocked() -> bool {
+    bitwarden::unlocked()
+}
+
+/// `None` if it isn't a reference.
+async fn read_reference(
+    value: &str,
+    bitwarden: &mut bitwarden::Reader<'_>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    if is_op_ref(value) {
+        onepassword::read(value).await.map(Some)
+    } else if is_bw_ref(value) {
+        bitwarden.read(value).await.map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 async fn resolve_credentials(
@@ -117,21 +155,21 @@ async fn resolve_credentials(
     if config.mode == CredentialMode::OnePassword {
         io.status("Waiting for 1Password…");
     }
-    let mut username = if is_op_ref(&config.username) {
-        onepassword::read(&config.username).await?.to_string()
-    } else {
-        config.username
+    let mut bitwarden = bitwarden::Reader::new(&name, io);
+    let mut username = match read_reference(&config.username, &mut bitwarden).await? {
+        Some(username) => username.to_string(),
+        None => config.username,
     };
     let password = match config.mode {
-        CredentialMode::OnePassword if !config.password_ref.is_empty() => {
-            Some(onepassword::read(&config.password_ref).await?)
+        CredentialMode::OnePassword | CredentialMode::Bitwarden => {
+            read_reference(&config.password_ref, &mut bitwarden).await?
         }
         _ => None,
     };
     let private_key = if config.ssh_agent || config.private_key.is_empty() {
         None
-    } else if is_op_ref(&config.private_key) {
-        Some(onepassword::read(&config.private_key).await?)
+    } else if let Some(key) = read_reference(&config.private_key, &mut bitwarden).await? {
+        Some(key)
     } else {
         let text = tokio::fs::read_to_string(&config.private_key)
             .await
@@ -152,6 +190,7 @@ async fn resolve_credentials(
         private_key,
         passphrase: None,
         agent: config.ssh_agent.then_some(ssh_agent::Choice {
+            app: config.agent_app,
             fingerprint: config.agent_key,
             name: config.agent_key_name,
         }),
@@ -455,6 +494,10 @@ pub fn run() {
             session_ack,
             session_desktop_input,
             session_input_bytes,
+            bitwarden_items,
+            bitwarden_unlock,
+            bitwarden_lock,
+            bitwarden_unlocked,
             session_break,
             serial_ports,
             clipboard_text,

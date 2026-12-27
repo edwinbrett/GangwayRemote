@@ -1,5 +1,5 @@
 //! The saved document: a flat list of folders and connections linked by parent id.
-//! Secrets never appear here, only `op://` references to them.
+//! Secrets never appear here, only `op://` (1Password) and `bw://` (Bitwarden) references to them.
 
 use std::collections::HashSet;
 
@@ -41,21 +41,42 @@ pub enum CredentialMode {
     Prompt,
     /// Read the password or key from 1Password on every connect.
     OnePassword,
+    /// The same from Bitwarden.
+    Bitwarden,
+}
+
+/// Whose SSH agent to use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentApp {
+    #[default]
+    OnePassword,
+    Bitwarden,
+}
+
+impl AgentApp {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OnePassword => "1Password",
+            Self::Bitwarden => "Bitwarden",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CredentialConfig {
     pub mode: CredentialMode,
-    /// A literal user name or an `op://` reference.
+    /// A literal user name or a reference.
     pub username: String,
     pub domain: String,
-    /// `op://` reference only.
+    /// Reference only.
     pub password_ref: String,
-    /// SSH private key: a file path or an `op://` reference.
+    /// SSH private key: a file path or a reference.
     pub private_key: String,
-    /// Sign in over SSH with a key in the 1Password SSH agent instead of `private_key`.
+    /// Sign in over SSH with a key in an SSH agent instead of `private_key`.
     pub ssh_agent: bool,
+    pub agent_app: AgentApp,
     /// Fingerprint of that key. Empty for any key the server accepts.
     pub agent_key: String,
     /// What the key was called when it was chosen.
@@ -194,6 +215,10 @@ pub fn is_op_ref(value: &str) -> bool {
     value.starts_with("op://")
 }
 
+pub fn is_bw_ref(value: &str) -> bool {
+    value.starts_with("bw://")
+}
+
 impl Document {
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
@@ -279,10 +304,10 @@ impl Document {
                 return Err(format!("\"{}\" has a missing or duplicate id.", node.name));
             }
             let password = &node.credential.password_ref;
-            if !password.is_empty() && !is_op_ref(password) {
+            if !password.is_empty() && !is_op_ref(password) && !is_bw_ref(password) {
                 // Do not echo the value: it is probably a real password.
                 return Err(format!(
-                    "The password for \"{}\" must be an op:// reference, not the password itself.",
+                    "The password for \"{}\" must be an op:// or bw:// reference, not the password itself.",
                     node.name
                 ));
             }

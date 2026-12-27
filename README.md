@@ -3,7 +3,7 @@
   <img src="src/assets/logo-on-light.svg" alt="Gangway Remote" width="420">
 </picture>
 
-A desktop app for RDP, VNC, SSH, Telnet and serial sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
+A desktop app for RDP, VNC, SSH, Telnet and serial sessions, with credentials from 1Password or Bitwarden. Built with Rust, Tauri 2, IronRDP and russh.
 
 ## Run it
 
@@ -17,7 +17,7 @@ npm run tauri build    # installers in src-tauri/target/release/bundle
 
 Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
 
-End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP and VNC servers and stand-ins for `op` and the 1Password SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
+End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP and VNC servers and stand-ins for `op`, `bw` and the SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
 ```
 node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
@@ -36,6 +36,16 @@ Only `op://` references are saved. Secrets are read when you connect. Saving a p
 To sign in over SSH with a key that never leaves 1Password, turn on **Settings > Developer > Use the SSH Agent** in the 1Password app, and set **SSH key** to **1Password SSH agent** in a connection or folder. 1Password asks you to approve, and only for a key the server has already said it accepts. On Windows, the service **OpenSSH Authentication Agent** has to be stopped and disabled, because both use the same address.
 
 With **Any key the server accepts**, at most five keys are tried, since servers hang up after a few refusals. If you have more, choose the key for that connection. Only its name and fingerprint are saved. The agent offers keys from your Personal, Private or Employee vault unless you [set it up otherwise](https://www.1password.dev/ssh/agent/).
+
+## Bitwarden
+
+Install the [Bitwarden CLI](https://bitwarden.com/help/cli/) and sign in to it once, by running `bw login` in a terminal. For a server of your own or in the EU, run `bw config server` with its address first. Then set **Credentials** to **Bitwarden** in a connection or folder, and choose a login or an SSH key.
+
+The first time Gangway Remote needs an item, recent versions of the CLI unlock with Windows Hello or Touch ID through the Bitwarden desktop app. That takes desktop app 2026.9 or later, not from the Microsoft Store, running and with **Settings > Security > Unlock with Windows Hello** (or Touch ID) turned on. Otherwise Gangway Remote asks for your master password and hands it to the CLI. It keeps only the session key that the CLI returns, in memory, until you close the app or choose **Lock Bitwarden** in the gear menu. Unlocking the CLI in a terminal ends that session, and this app then asks again.
+
+Only `bw://` references are saved: the item's id, and its name so that you can recognize it. Changes in Bitwarden can take up to 15 minutes to be noticed.
+
+For keys that never leave Bitwarden, turn on **Settings > App settings > Enable SSH agent** in the Bitwarden desktop app and set **SSH key** to **Bitwarden SSH agent**. This doesn't need the CLI. On Windows only one SSH agent can run at a time: the one of 1Password, of Bitwarden or of Windows.
 
 ## Quick connect
 
@@ -118,7 +128,8 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/import.rs` | Reads `.rdp` files and both Royal TS document layouts |
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
-| `src-tauri/src/ssh_agent.rs` | Lists keys in the 1Password SSH agent and signs in with them |
+| `src-tauri/src/bitwarden.rs` | Calls to the `bw` CLI, and its session key |
+| `src-tauri/src/ssh_agent.rs` | Lists keys in the SSH agent of 1Password or Bitwarden and signs in with them |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys, and RDP and VNC certificates |
 | `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard. Each session runs on its own thread |
 
@@ -138,7 +149,6 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 
 ## Roadmap
 
-- **Bitwarden credentials**, next to 1Password: items chosen from the vault through the `bw` CLI, saved only as references, also for self-hosted servers. The CLI needs the vault unlocked with the master password, so the app would ask for it once and keep only the session key, in memory. SSH keys would come from the Bitwarden desktop app's SSH agent.
 - **Import from Devolutions Remote Desktop Manager** (`.rdm`, `.xml` or `.json` exports), without passwords. The format isn't documented in full, so this needs a sample export with one connection of each kind.
 - **Web pages** in tabs, and importing them from Royal TS.
 - **Management and sharing**: Hyper-V, PowerShell, Windows services and events, encrypted shared files and an installer.

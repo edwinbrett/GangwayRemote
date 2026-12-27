@@ -183,7 +183,7 @@ fn gateway_note(n: usize) -> String {
 
 fn password_note(n: usize) -> String {
     format!(
-        "{} not imported. You'll be asked when you connect, or can choose a 1Password item.",
+        "{} not imported. You'll be asked when you connect, or can choose a 1Password or Bitwarden item.",
         count(n, "saved password was", "saved passwords were")
     )
 }

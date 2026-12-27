@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepare, testFiles } from "./files.mjs";
+import { BITWARDEN_NODES, testBitwarden } from "./bitwarden.mjs";
 import { testBroadcast } from "./broadcast.mjs";
 import { JUMP_NODES, testJump } from "./jump.mjs";
 import { TASKS, testTasks } from "./tasks.mjs";
@@ -17,6 +18,9 @@ const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
 const dataDir = path.join(out, "data");
 rmSync(out, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
+const fakeBw = path.join(out, "bw");
+mkdirSync(fakeBw);
+writeFileSync(path.join(fakeBw, "log"), "");
 const cred = (mode, username = "") => ({ mode, username, domain: "", passwordRef: "", privateKey: "" });
 const node = (id, name, kind, port, credential, parentId = null) => ({ id, parentId, name, kind, host: "127.0.0.1", port, credential, notes: "" });
 writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 1, nodes: [
@@ -41,13 +45,14 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   ...TUNNEL_NODES,
   ...VNC_NODES,
   ...SERIAL_NODES,
+  ...BITWARDEN_NODES,
 ], tasks: TASKS }));
 
 const places = prepare(out);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let log = "";
-const server = spawn(servers, { env: { ...process.env, SFTP_ROOT: places.root }, stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn(servers, { env: { ...process.env, SFTP_ROOT: places.root, FAKE_BW: fakeBw }, stdio: ["ignore", "pipe", "pipe"] });
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
 const results = [];
@@ -66,7 +71,7 @@ const until = async (what, fn, ms = 10000) => {
 };
 
 // The browser slows down windows that happen to be covered, which would make timing depend on what else is on screen.
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333 --disable-features=CalculateNativeWinOcclusion", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
+const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333 --disable-features=CalculateNativeWinOcclusion", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -279,6 +284,16 @@ try {
     await openNode(JSON.parse(saved).nodes.find((n) => n.name === "Via 1Password").id);
     await until("shell", async () => (await screen()).includes("SSH-READY"));
     check("1Password: connects with no prompts, host already trusted", (log.match(/ok=true/g) ?? []).length === before + 1);
+  });
+
+  await step("bitwarden", () => {
+    const from = log.length;
+    return testBitwarden({
+      check, until, js, text, press, button, dialog, screen, notice, shot, openNode,
+      serverLog: () => log.slice(from),
+      dir: fakeBw,
+      documentFile: path.join(dataDir, "connections.json"),
+    });
   });
 
   await step("agent", async () => {

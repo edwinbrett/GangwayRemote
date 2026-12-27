@@ -264,17 +264,18 @@ async fn agent_key(
     fall_back: bool,
     io: &SessionIo,
 ) -> Result<Option<MethodSet>, Failure> {
-    io.status("Waiting for 1Password…");
-    let mut agent = ssh_agent::connect().await?;
-    let mut keys = ssh_agent::keys(&mut agent).await?;
+    let app = choice.app.name();
+    io.status(format!("Waiting for {app}…"));
+    let mut agent = ssh_agent::connect(choice.app).await?;
+    let mut keys = ssh_agent::keys(choice.app, &mut agent).await?;
     if keys.is_empty() {
-        return Err("The 1Password SSH agent offered no keys. Unlock 1Password, and check that the key is an SSH Key item in a vault the agent uses.".into());
+        return Err(format!("The {app} SSH agent offered no keys. Unlock {app}, and check that the key is an SSH key item in a vault the agent uses.").into());
     }
     if !choice.fingerprint.is_empty() {
         keys.retain(|(key, _)| ssh_agent::fingerprint(key) == choice.fingerprint);
         if keys.is_empty() {
             return Err(format!(
-                "The key \"{}\" isn't in the 1Password SSH agent. Choose another in the connection.",
+                "The key \"{}\" isn't in the {app} SSH agent. Choose another in the connection.",
                 choice.name
             )
             .into());
@@ -288,13 +289,13 @@ async fn agent_key(
     let left_out = keys.len().saturating_sub(AGENT_KEYS);
     let mut methods = MethodSet::empty();
     for (key, _) in keys.into_iter().take(AGENT_KEYS) {
-        // 1Password is only asked to sign once the server has said it accepts the key.
+        // The app is only asked to sign once the server has said it accepts the key.
         let signing = handle.authenticate_publickey_with(user.to_owned(), key, hash, &mut agent);
         let result = tokio::time::timeout(ssh_agent::TIMEOUT, signing)
             .await
-            .map_err(|_| "Nobody approved the SSH key in 1Password.")?
+            .map_err(|_| format!("Nobody approved the SSH key in {app}."))?
             .map_err(|e| match e {
-                AgentAuthError::Key(e) => ssh_agent::explain(e).into(),
+                AgentAuthError::Key(e) => ssh_agent::explain(choice.app, e).into(),
                 e => Failure::signing_in(format!("Sign-in failed: {e}"), true),
             })?;
         match result {
@@ -315,11 +316,11 @@ async fn agent_key(
         }
     }
     if handle.is_closed() {
-        return Err("The server hung up after refusing keys from 1Password. Choose this server's key in the connection.".into());
+        return Err(format!("The server hung up after refusing keys from {app}. Choose this server's key in the connection.").into());
     }
     if left_out > 0 && !fall_back {
         return Err(format!(
-            "The server refused the first {AGENT_KEYS} keys in 1Password, and {left_out} more weren't tried because servers hang up after a few. Choose this server's key in the connection."
+            "The server refused the first {AGENT_KEYS} keys in {app}, and {left_out} more weren't tried because servers hang up after a few. Choose this server's key in the connection."
         )
         .into());
     }

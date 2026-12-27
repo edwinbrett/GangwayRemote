@@ -1,7 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc" | "serial";
-export type CredentialMode = "inherit" | "prompt" | "onepassword";
+export type CredentialMode = "inherit" | "prompt" | "onepassword" | "bitwarden";
+/** Apps that keep passwords, and have an SSH agent. */
+export type Manager = "onepassword" | "bitwarden";
 
 export interface Credential {
   mode: CredentialMode;
@@ -9,8 +11,9 @@ export interface Credential {
   domain: string;
   passwordRef: string;
   privateKey: string;
-  /** Sign in over SSH through the 1Password SSH agent instead of with `privateKey`. */
+  /** Sign in over SSH through an SSH agent instead of with `privateKey`. */
   sshAgent: boolean;
+  agentApp: Manager;
   /** Fingerprint. Empty for any key the server accepts. */
   agentKey: string;
   agentKeyName: string;
@@ -140,7 +143,7 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   kind,
   host: "",
   port: null,
-  credential: { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "", sshAgent: false, agentKey: "", agentKeyName: "" },
+  credential: { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "", sshAgent: false, agentApp: "onepassword", agentKey: "", agentKeyName: "" },
   notes: "",
   shareClipboard: true,
   viewOnly: false,
@@ -177,7 +180,22 @@ export const opVaults = () => invoke<OpEntry[]>("op_vaults");
 export const opItems = (vault: string) => invoke<OpItem[]>("op_items", { vault });
 export const opFields = (vault: string, item: string) => invoke<OpField[]>("op_fields", { vault, item });
 
-/** Public keys in the 1Password SSH agent. */
+/** An item to sign in with. All but the name and detail are references, or empty. */
+export interface BitwardenItem {
+  id: string;
+  name: string;
+  detail: string;
+  username: string;
+  password: string;
+  privateKey: string;
+}
+/** Null if the vault has to be unlocked first. */
+export const bitwardenItems = () => invoke<BitwardenItem[] | null>("bitwarden_items");
+export const bitwardenUnlock = (password: string) => invoke("bitwarden_unlock", { password });
+export const bitwardenLock = () => invoke("bitwarden_lock");
+export const bitwardenUnlocked = () => invoke<boolean>("bitwarden_unlocked");
+
+/** Public keys in an SSH agent. */
 export interface AgentKey {
   fingerprint: string;
   name: string;
@@ -189,7 +207,7 @@ export const serialPorts = () => invoke<string[]>("serial_ports");
 export const sessionInputBytes = (id: string, data: string) => invoke("session_input_bytes", { id, data });
 /** Null if there is no text on it. */
 export const clipboardText = () => invoke<string | null>("clipboard_text");
-export const agentKeys = () => invoke<AgentKey[]>("agent_keys");
+export const agentKeys = (app: Manager) => invoke<AgentKey[]>("agent_keys", { app });
 
 /** What a tab takes along to another window. */
 export interface Resume {

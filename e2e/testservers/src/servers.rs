@@ -359,6 +359,7 @@ pub async fn run() -> anyhow::Result<()> {
     cfg.auth_rejection_time = Duration::from_millis(200);
     let l = TcpListener::bind("127.0.0.1:2222").await?;
     tokio::spawn(async move { Ssh::default().run_on_socket(Arc::new(cfg), &l).await.unwrap() });
+    crate::agent::write_vault_key();
     tokio::spawn(telnet());
     #[cfg(windows)]
     tokio::spawn(console());
