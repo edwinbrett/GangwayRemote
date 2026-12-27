@@ -1,6 +1,6 @@
 // Local-only test servers: SSH 127.0.0.1:2222, Telnet :2323, RDP (NLA) :3390 with the H.264
 // graphics pipeline and clipboard, :3391 with neither. user/pass. Also an SSH agent on a named
-// pipe, whose keys let in other SSH users.
+// pipe, whose keys let in other SSH users. SSH passes connections on to anywhere but port 1.
 //
 // Keys pressed in RDP: B repaints the whole desktop 60 times, C copies text on the server,
 // I copies an image. Whatever the client copies is fetched and printed.
@@ -18,14 +18,20 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 
 #[derive(Default)]
 struct Ssh {
     /// Opened, but not used for anything yet.
     channels: HashMap<ChannelId, Channel<Msg>>,
+    /// Handled elsewhere: SFTP, and connections passed on.
     files: HashSet<ChannelId>,
+}
+impl Drop for Ssh {
+    fn drop(&mut self) {
+        println!("ssh client left");
+    }
 }
 impl server::Server for Ssh {
     type Handler = Self;
@@ -53,6 +59,27 @@ impl server::Handler for Ssh {
     async fn channel_open_session(&mut self, c: Channel<Msg>, reply: server::ChannelOpenHandle, _s: &mut Session) -> Result<(), Self::Error> {
         self.channels.insert(c.id(), c);
         reply.accept().await;
+        Ok(())
+    }
+    async fn channel_open_direct_tcpip(&mut self, c: Channel<Msg>, host: &str, port: u32, _: &str, _: u32, reply: server::ChannelOpenHandle, _s: &mut Session) -> Result<(), Self::Error> {
+        use russh::ChannelOpenFailure::{AdministrativelyProhibited, ConnectFailed};
+        if port == 1 {
+            reply.reject(AdministrativelyProhibited).await;
+            return Ok(());
+        }
+        println!("ssh forward {host}:{port}");
+        self.files.insert(c.id());
+        let to = (host.to_owned(), port as u16);
+        tokio::spawn(async move {
+            match TcpStream::connect(to).await {
+                Ok(mut stream) => {
+                    let _ = stream.set_nodelay(true);
+                    reply.accept().await;
+                    let _ = tokio::io::copy_bidirectional(&mut c.into_stream(), &mut stream).await;
+                }
+                Err(_) => reply.reject(ConnectFailed).await,
+            }
+        });
         Ok(())
     }
     async fn pty_request(&mut self, _c: ChannelId, term: &str, w: u32, h: u32, _: u32, _: u32, _: &[(Pty, u32)], _s: &mut Session) -> Result<(), Self::Error> {

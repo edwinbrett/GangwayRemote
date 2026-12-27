@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import * as api from "./api";
+import { folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
 
 const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet" };
@@ -13,9 +14,11 @@ function folderChoices(nodes: api.Node[], self: string) {
   return nodes.filter((n) => n.kind === "folder" && !inside(n.id));
 }
 
-export function Editor({ node, nodes, isNew, onSave, onClose }: {
+export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
   node: api.Node;
   nodes: api.Node[];
+  /** A node's name, with the folders it is in. */
+  folderPath: (node: api.Node) => string;
   isNew: boolean;
   onSave: (node: api.Node) => Promise<void>;
   onClose: () => void;
@@ -30,6 +33,11 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
   const { credential } = draft;
   const isFolder = draft.kind === "folder";
   const showKey = draft.kind === "ssh" || isFolder;
+  const inherited = folderJump(nodes, draft);
+  const servers = nodes
+    .filter((n) => n.kind === "ssh" && n.id !== draft.id)
+    .map((n) => ({ id: n.id, path: folderPath(n) }))
+    .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
   const showDomain = draft.kind === "rdp" || isFolder;
 
   const save = async () => {
@@ -41,7 +49,8 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
       ...(keySource !== "file" && { privateKey: "" }),
     };
     try {
-      await onSave({ ...draft, credential, name: draft.name.trim() || draft.host.trim(), host: draft.host.trim() });
+      const tunnels = draft.tunnels.map((t) => ({ ...t, host: t.host.trim() }));
+      await onSave({ ...draft, tunnels, credential, name: draft.name.trim() || draft.host.trim(), host: draft.host.trim() });
     } catch (e) {
       setError(String(e));
     }
@@ -89,6 +98,20 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
           </select>
         </label>
       </div>
+
+      <label>
+        Jump host
+        {/* Without a folder there is nothing to inherit, so both ways to say "none" are the same. */}
+        <select value={draft.jump ?? (draft.parentId ? "inherit" : "")} onChange={(e) => set({ jump: e.target.value === "inherit" ? null : e.target.value })}>
+          {draft.parentId && <option value="inherit">Same as the folder ({inherited ? inherited.name : "none"})</option>}
+          <option value="">None, connect directly</option>
+          {servers.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.path}
+            </option>
+          ))}
+        </select>
+      </label>
 
       {draft.kind !== "telnet" && (
         <>
@@ -162,6 +185,7 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
           Share the clipboard with this computer
         </label>
       )}
+      {draft.kind === "ssh" && <Tunnels tunnels={draft.tunnels} onChange={(tunnels) => set({ tunnels })} />}
       {!isFolder && (
         <label className="check">
           <input type="checkbox" checked={draft.autoReconnect} onChange={(e) => set({ autoReconnect: e.target.checked })} />
@@ -184,6 +208,34 @@ export function Editor({ node, nodes, isNew, onSave, onClose }: {
         <button className="primary">Save</button>
       </footer>
     </Dialog>
+  );
+}
+
+function Tunnels({ tunnels, onChange }: { tunnels: api.Tunnel[]; onChange: (tunnels: api.Tunnel[]) => void }) {
+  const set = (index: number, change: Partial<api.Tunnel>) => onChange(tunnels.map((t, i) => (i === index ? { ...t, ...change } : t)));
+  // Zero stands for a port that hasn't been filled in.
+  const port = (label: string, index: number, key: "localPort" | "port") => (
+    <input type="number" className="port" required min={1} max={65535} aria-label={label} placeholder="Port" value={tunnels[index][key] || ""} onChange={(e) => set(index, { [key]: Number(e.target.value) })} />
+  );
+  return (
+    <fieldset className="tunnels">
+      <legend>Tunnels</legend>
+      <p className="muted">While connected, a port on this computer leads to a place the server can reach.</p>
+      {tunnels.map((tunnel, i) => (
+        <div className="row" key={i}>
+          {port("Port on this computer", i, "localPort")}
+          <span aria-hidden="true">→</span>
+          <input className="grow" required spellCheck={false} aria-label="Host, as the server sees it" placeholder="Host, as the server sees it" value={tunnel.host} onChange={(e) => set(i, { host: e.target.value })} />
+          {port("Port there", i, "port")}
+          <button type="button" aria-label={`Remove tunnel ${i + 1}`} onClick={() => onChange(tunnels.filter((_, at) => at !== i))}>
+            ×
+          </button>
+        </div>
+      ))}
+      <button type="button" onClick={() => onChange([...tunnels, { localPort: 0, host: "localhost", port: 0 }])}>
+        Add tunnel
+      </button>
+    </fieldset>
   );
 }
 

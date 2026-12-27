@@ -1,24 +1,21 @@
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
     sync::mpsc::UnboundedReceiver,
 };
 
 use super::{
-    connect_tcp, retry::Failure, telnet_proto::Telnet, Screen, SessionCommand, SessionIo,
+    retry::Failure, route::Route, telnet_proto::Telnet, Screen, SessionCommand, SessionIo,
     MAX_UNACKED,
 };
 
 pub async fn run(
-    host: &str,
-    port: u16,
+    route: &mut Route,
     screen: &mut Screen,
     io: &SessionIo,
     commands: &mut UnboundedReceiver<SessionCommand>,
 ) -> Result<(), Failure> {
     let lost = |e: std::io::Error| Failure::lost(format!("The connection was lost: {e}"));
-    let stream: TcpStream = connect_tcp(host, port).await?;
-    let (mut reader, mut writer) = stream.into_split();
+    let (mut reader, mut writer) = tokio::io::split(route.open(io).await?);
     let mut telnet = Telnet::new(screen.width, screen.height);
     let mut buffer = vec![0u8; 16 * 1024];
     let mut unacked = 0usize;

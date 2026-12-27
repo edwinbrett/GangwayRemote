@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use model::{is_op_ref, CredentialConfig, CredentialMode, Document, Node, NodeKind};
 use session::{
-    retry, Answer, Link, RdpInput, Running, Screen, Sent, SessionCommand, SessionEvent, SessionIo,
+    retry,
+    route::{Hop, Route},
+    Answer, Link, RdpInput, Running, Screen, Sent, SessionCommand, SessionEvent, SessionIo,
     Sessions,
 };
 use store::Store;
@@ -30,7 +32,10 @@ struct CurrentDocument(Mutex<Document>);
 
 /// Credentials ready to use, including what was typed, so that a dropped connection can be made
 /// again. Dropped, and wiped, when the session ends.
+#[derive(Default)]
 pub struct Credentials {
+    /// The server they are for, as shown when asking something.
+    pub name: String,
     pub username: String,
     pub domain: String,
     pub password: Option<Zeroizing<String>>,
@@ -104,6 +109,7 @@ async fn agent_keys() -> Result<Vec<ssh_agent::KeyInfo>, String> {
 
 async fn resolve_credentials(
     config: CredentialConfig,
+    name: String,
     io: &SessionIo,
 ) -> Result<Credentials, String> {
     if config.mode == CredentialMode::OnePassword {
@@ -132,11 +138,12 @@ async fn resolve_credentials(
     };
     if username.is_empty() {
         username = io
-            .ask_text("Sign in", "User name", false)
+            .ask_text(&format!("Sign in: {name}"), "User name", false)
             .await
             .ok_or("Cancelled.")?;
     }
     Ok(Credentials {
+        name,
         username,
         domain: config.domain,
         password,
@@ -159,28 +166,49 @@ const RESET_TERMINAL: &[u8] =
 async fn run_session(
     node: Node,
     credential: CredentialConfig,
+    // SSH connections to go through, nearest to this computer first.
+    jumps: Vec<(Node, CredentialConfig)>,
     mut screen: Screen,
     io: &SessionIo,
     commands: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
 ) -> Result<(), String> {
-    let host = node.host.trim();
-    let port = node.effective_port();
-    io.status(format!("Connecting to {host}…"));
+    let mut route = Route {
+        host: node.host.trim().into(),
+        port: node.effective_port(),
+        hops: Vec::new(),
+    };
+    for (jump, credential) in jumps {
+        let name = format!("{} (jump host)", jump.name);
+        route.hops.push(Hop {
+            credentials: resolve_credentials(credential, name, io).await?,
+            host: jump.host.trim().into(),
+            port: jump.effective_port(),
+            name: jump.name,
+        });
+    }
     let mut credentials = match node.kind {
         NodeKind::Folder => return Err("Folders can't be opened.".into()),
         NodeKind::Telnet => None,
-        NodeKind::Ssh | NodeKind::Rdp => Some(resolve_credentials(credential, io).await?),
+        NodeKind::Ssh | NodeKind::Rdp => {
+            let name = if node.name.is_empty() {
+                &node.host
+            } else {
+                &node.name
+            };
+            Some(resolve_credentials(credential, name.clone(), io).await?)
+        }
     };
     let mut policy = retry::Policy::default();
     loop {
         let result = match &mut credentials {
-            None => session::telnet::run(host, port, &mut screen, io, commands).await,
+            None => session::telnet::run(&mut route, &mut screen, io, commands).await,
             Some(credentials) if node.kind == NodeKind::Ssh => {
-                session::ssh::run(host, port, credentials, &mut screen, io, commands).await
+                let tunnels = &node.tunnels;
+                session::ssh::run(&mut route, tunnels, credentials, &mut screen, io, commands).await
             }
             Some(credentials) => {
                 let share = node.share_clipboard;
-                session::rdp::run(host, port, credentials, &mut screen, share, io, commands).await
+                session::rdp::run(&mut route, credentials, &mut screen, share, io, commands).await
             }
         };
         let Err(failure) = result else {
@@ -201,7 +229,6 @@ async fn run_session(
             seconds: delay.as_secs(),
         });
         retry::wait(delay, commands, &mut screen).await;
-        io.status(format!("Connecting to {host}…"));
     }
 }
 
@@ -220,17 +247,26 @@ async fn open_session(
     events: Channel<SessionEvent>,
     data: Channel<InvokeResponseBody>,
 ) -> Result<(), String> {
-    let (node, credential) = {
+    let (node, credential, jumps) = {
         let state = app.state::<CurrentDocument>();
         let document = state.0.lock().unwrap();
-        match (document.node(&node_id), quick) {
+        let (node, credential) = match (document.node(&node_id), quick) {
             (Some(node), _) => (node.clone(), document.effective_credential(&node_id)),
             (None, Some(node)) => (node.clone(), node.credential),
             (None, None) => return Err("That connection no longer exists.".into()),
-        }
+        };
+        let jumps: Vec<_> = document
+            .jumps(&node)?
+            .into_iter()
+            .map(|jump| (jump.clone(), document.effective_credential(&jump.id)))
+            .collect();
+        (node, credential, jumps)
     };
     if node.host.trim().is_empty() {
         return Err("This connection has no host name.".into());
+    }
+    if let Some((jump, _)) = jumps.iter().find(|(n, _)| n.host.trim().is_empty()) {
+        return Err(format!("The jump host \"{}\" has no host name.", jump.name));
     }
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -259,7 +295,7 @@ async fn open_session(
     // would otherwise hold up other sessions.
     std::thread::spawn(move || {
         tauri::async_runtime::block_on(async move {
-            let work = run_session(node, credential, screen, &io, &mut rx);
+            let work = run_session(node, credential, jumps, screen, &io, &mut rx);
             let result = tokio::select! {
                 result = work => result,
                 _ = cancel.notified() => Ok(()),

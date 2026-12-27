@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepare, testFiles } from "./files.mjs";
 import { testBroadcast } from "./broadcast.mjs";
+import { JUMP_NODES, testJump } from "./jump.mjs";
 import { TASKS, testTasks } from "./tasks.mjs";
+import { testTunnels, TUNNEL_NODES } from "./tunnels.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -33,6 +35,8 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   node("gone", "Missing key", "ssh", 2222, { ...cred("prompt", "agent"), sshAgent: true, agentKey: "SHA256:gone", agentKeyName: "Lost key" }),
   node("droptask", "Unsteady with a task", "ssh", 2422, cred("inherit"), "keys"),
   node("dropcast", "Unsteady in a broadcast", "ssh", 2522, cred("inherit"), "keys"),
+  ...JUMP_NODES,
+  ...TUNNEL_NODES,
 ], tasks: TASKS }));
 
 const places = prepare(out);
@@ -57,7 +61,8 @@ const until = async (what, fn, ms = 10000) => {
   }
 };
 
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
+// The browser slows down windows that happen to be covered, which would make timing depend on what else is on screen.
+const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333 --disable-features=CalculateNativeWinOcclusion", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -735,6 +740,16 @@ try {
       check, until, sleep, js, text, button, dialog, screen, shot, openNode, choose, dragTab, tabBox, click, space, newWindow, unsteadyLink, mainWindow,
       use: (socket) => (ws = socket),
       logged: (from) => log.slice(from),
+      onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+    }));
+
+  await step("jump", () => testJump({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, goodPicture, desktopBox, unsteadyLink, logged: (from) => log.slice(from) }));
+
+  await step("tunnels", () =>
+    testTunnels({
+      check, until, js, text, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, mainWindow,
+      use: (socket) => (ws = socket),
+      documentFile: path.join(dataDir, "connections.json"),
       onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
     }));
 

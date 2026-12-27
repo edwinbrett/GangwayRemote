@@ -18,6 +18,7 @@ interface Tab {
   state: api.Status["state"];
   resume?: api.Resume;
   files?: api.FilesView;
+  tunnels?: api.OpenTunnel[];
   /** To run once it is connected. */
   command?: string;
   /** Gets what is typed in the others that have this, and the other way round. */
@@ -79,6 +80,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   const [drag, setDrag] = useState<Drag | null>(null);
   const [menu, setMenu] = useState<{ tab: string; x: number; y: number } | null>(null);
   const [taskMenu, setTaskMenu] = useState<{ tab: string; x: number; y: number; opener: HTMLElement | null; tasks: api.Task[] } | null>(null);
+  const [tunnelMenu, setTunnelMenu] = useState<{ tab: string; x: number; y: number; opener: HTMLElement } | null>(null);
   const [asking, setAsking] = useState<{ task: api.Task; on: string; run: () => void } | null>(null);
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<{ title: string; text: string } | null>(null);
@@ -381,6 +383,22 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                     {broadcasting ? `Stop broadcast (${broadcasting})` : "Broadcast"}
                   </button>
                 )}
+                {!!front.tunnels?.length && (
+                  <button
+                    className="show-tunnels"
+                    data-failed={front.tunnels.some((t) => t.error)}
+                    aria-haspopup="menu"
+                    aria-expanded={tunnelMenu?.tab === front.id}
+                    title="Ports on this computer that lead through this session"
+                    onClick={(e) => {
+                      if (tunnelMenu?.tab === front.id) return setTunnelMenu(null);
+                      const at = e.currentTarget.getBoundingClientRect();
+                      setTunnelMenu({ tab: front.id, x: at.x, y: at.bottom + 4, opener: e.currentTarget });
+                    }}
+                  >
+                    {front.tunnels.some((t) => t.error) ? "Tunnel problem" : "Tunnels"}
+                  </button>
+                )}
                 {hasTerminal(front.node.kind) && <button
                   className="show-tasks"
                   aria-haspopup="menu"
@@ -421,6 +439,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
             focused={visible && pane.id === state.focused}
             style={box(body(place.get(pane.id)!))}
             files={tab.files ?? NO_FILES}
+            onTunnels={(tunnels) => change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, tunnels } : t)) }))}
             onFiles={(files) => setFiles(tab.id, () => files)}
             onFocus={() => change((old) => ({ ...old, focused: layouts.paneOf(old.layout, tab.id)?.id ?? old.focused }))}
             onHandle={(handle) => (handle ? handles.current.set(tab.id, handle) : handles.current.delete(tab.id))}
@@ -510,6 +529,19 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
               Manage tasks
             </button>
           )}
+        </Menu>
+      )}
+      {tunnelMenu && (
+        <Menu key={"tunnels " + tunnelMenu.tab} x={tunnelMenu.x} y={tunnelMenu.y} opener={tunnelMenu.opener} onClose={() => setTunnelMenu(null)}>
+          {state.tabs
+            .find((t) => t.id === tunnelMenu.tab)
+            ?.tunnels?.map((t) => (
+              <button key={t.localPort} role="menuitem" className="tunnel" title={`Copy localhost:${t.localPort}`} onClick={() => navigator.clipboard.writeText(`localhost:${t.localPort}`)}>
+                localhost:{t.localPort} → {t.host}:{t.port}
+                {t.error && <span className="warning">{t.error}</span>}
+              </button>
+            ))}
+          <p className="muted">Choose one to copy its address</p>
         </Menu>
       )}
       {choosing && (

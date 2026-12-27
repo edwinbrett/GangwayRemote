@@ -4,9 +4,11 @@ pub mod clipboard;
 pub mod files;
 pub mod rdp;
 pub mod retry;
+pub mod route;
 pub mod ssh;
 pub mod telnet;
 pub mod telnet_proto;
+pub mod tunnels;
 
 use std::{
     collections::HashMap,
@@ -91,6 +93,10 @@ pub enum SessionEvent {
     },
     /// A file on its way. Sent again as it progresses.
     Transfer(files::Transfer),
+    /// All of a session's tunnels, once connected and whenever one of them changes.
+    Tunnels {
+        tunnels: Vec<tunnels::State>,
+    },
     Closed {
         error: Option<String>,
     },

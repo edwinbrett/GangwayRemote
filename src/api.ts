@@ -27,8 +27,23 @@ export interface Node {
   notes: string;
   shareClipboard: boolean;
   autoReconnect: boolean;
+  /** The SSH connection to go through. Empty to connect directly, null for the folder's. */
+  jump: string | null;
+  /** SSH only. */
+  tunnels: Tunnel[];
   /** From quick connect, and not saved. */
   quick?: true;
+}
+
+/** A port on this computer that leads to `host:port` as the SSH server sees it. */
+export interface Tunnel {
+  localPort: number;
+  host: string;
+  port: number;
+}
+export interface OpenTunnel extends Tunnel {
+  /** Why it isn't open, or why the last connection through it failed. */
+  error: string | null;
 }
 
 /** Saved commands, typed into a terminal when run. */
@@ -57,6 +72,7 @@ export type SessionEvent =
   | { type: "waiting"; error: string; seconds: number }
   | { type: "prompt"; id: string; prompt: Prompt }
   | ({ type: "transfer" } & Transfer)
+  | { type: "tunnels"; tunnels: OpenTunnel[] }
   | { type: "closed"; error: string | null };
 
 export interface FileEntry {
@@ -109,6 +125,8 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   notes: "",
   shareClipboard: true,
   autoReconnect: true,
+  jump: null,
+  tunnels: [],
 });
 
 export const loadDocument = () => invoke<Document>("load_document");
@@ -162,6 +180,7 @@ export interface Status {
   waiting: { error: string; until: number } | null;
   prompts: { id: string; prompt: Prompt }[];
   transfers: Transfer[];
+  tunnels: OpenTunnel[];
 }
 /** The file panel of a tab. */
 export interface FilesView {

@@ -4,6 +4,7 @@ import logoOnDark from "./assets/logo-on-dark.svg";
 import logoOnLight from "./assets/logo-on-light.svg";
 import { Editor } from "./Editor";
 import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
+import { jumpOf } from "./jump";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { looksLikeAddress, parseAddress, type QuickKind } from "./quick";
@@ -97,6 +98,10 @@ export function App() {
     nodes.filter((n) => n.parentId === id).flatMap((n) => [n.id, ...descendants(n.id)]);
 
   const lostTasks = deleting ? tasks.filter((t) => t.scope && [deleting.id, ...descendants(deleting.id)].includes(t.scope)) : [];
+
+  const gone = new Set(deleting ? [deleting.id, ...descendants(deleting.id)] : []);
+  /** Kept, but reached through something that is about to go. */
+  const cutOff = nodes.filter((n) => !gone.has(n.id) && n.jump && gone.has(n.jump));
 
   const folderPath = (node: api.Node): string => {
     const parent = nodes.find((n) => n.id === node.parentId);
@@ -221,7 +226,7 @@ export function App() {
               aria-expanded={node.kind === "folder" ? !collapsed.has(node.id) : undefined}
               className={`node ${node.kind}`}
               style={{ paddingLeft: 10 + depth * 16 }}
-              title={node.host || node.name}
+              title={(node.host || node.name) + (node.kind !== "folder" && jumpOf(nodes, node) ? ` through ${jumpOf(nodes, node)!.name}` : "")}
               onClick={() => {
                 setSelected(node.id);
                 if (node.kind === "folder") toggle(node.id);
@@ -333,6 +338,7 @@ export function App() {
         <Editor
           node={editing.node}
           nodes={nodes}
+          folderPath={folderPath}
           isNew={editing.isNew}
           onClose={() => setEditing(null)}
           onSave={async (node) => {
@@ -362,11 +368,10 @@ export function App() {
           title={`Delete "${deleting.name}"?`}
           onCancel={() => setDeleting(null)}
           onSubmit={async () => {
-            const gone = new Set([deleting.id, ...descendants(deleting.id)]);
             setDeleting(null);
             try {
               await commit(
-                nodes.filter((n) => !gone.has(n.id)),
+                nodes.filter((n) => !gone.has(n.id)).map((n) => (cutOff.includes(n) ? { ...n, jump: "" } : n)),
                 tasks.filter((t) => !t.scope || !gone.has(t.scope)),
               );
               setSelected(null);
@@ -377,6 +382,7 @@ export function App() {
         >
           {descendants(deleting.id).length > 0 && <p>This also deletes the {descendants(deleting.id).length} items inside it.</p>}
           {lostTasks.length > 0 && <p>Tasks that are only for it go too: {lostTasks.map((t) => t.name).join(", ")}.</p>}
+          {cutOff.length > 0 && <p>It is the jump host of {cutOff.map((n) => n.name).join(", ")}, which will connect directly from then on.</p>}
           <footer>
             <button type="button" autoFocus onClick={() => setDeleting(null)}>
               Cancel

@@ -35,8 +35,7 @@ export function Dialog({ title, onCancel, onSubmit, children }: {
   );
 }
 
-export function PromptDialog({ host, prompt, onAnswer }: {
-  host: string;
+export function PromptDialog({ prompt, onAnswer }: {
   prompt: Prompt;
   onAnswer: (answer: Answer) => void;
 }) {
@@ -57,7 +56,7 @@ export function PromptDialog({ host, prompt, onAnswer }: {
     );
   }
   return (
-    <Dialog title={`${prompt.title}: ${host}`} onCancel={() => onAnswer(null)} onSubmit={() => onAnswer({ text })}>
+    <Dialog title={prompt.title} onCancel={() => onAnswer(null)} onSubmit={() => onAnswer({ text })}>
       <label>
         {prompt.label}
         <input autoFocus autoComplete="off" spellCheck={false} type={prompt.secret ? "password" : "text"} value={text} onChange={(e) => setText(e.target.value)} />

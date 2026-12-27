@@ -80,6 +80,21 @@ pub struct Node {
     /// Connect again by itself after the connection drops.
     #[serde(default = "yes")]
     pub auto_reconnect: bool,
+    /// The SSH connection to go through. Empty to connect directly, `None` for the folder's.
+    #[serde(default)]
+    pub jump: Option<String>,
+    /// SSH only.
+    #[serde(default)]
+    pub tunnels: Vec<Tunnel>,
+}
+
+/// A port on this computer that leads to `host:port` as the SSH server sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tunnel {
+    pub local_port: u16,
+    pub host: String,
+    pub port: u16,
 }
 
 fn yes() -> bool {
@@ -154,6 +169,53 @@ impl Document {
         }
     }
 
+    /// What this goes through next, by its own setting or that of the nearest folder with one.
+    fn jump(&self, node: &Node) -> Result<Option<&Node>, String> {
+        let mut seen = HashSet::new();
+        let mut inherited = false;
+        let mut current = Some(node);
+        while let Some(at) = current {
+            if !seen.insert(at.id.as_str()) {
+                break;
+            }
+            match at.jump.as_deref() {
+                Some("") => return Ok(None),
+                // The jump host of a folder can be in that folder.
+                Some(id) if inherited && id == node.id => return Ok(None),
+                Some(id) => {
+                    return match self.node(id) {
+                        Some(jump) if jump.kind == NodeKind::Ssh => Ok(Some(jump)),
+                        Some(jump) => Err(format!(
+                        "\"{}\" is the jump host of \"{}\", so it has to stay an SSH connection.",
+                        jump.name, at.name
+                    )),
+                        None => Err(format!("The jump host of \"{}\" doesn't exist.", at.name)),
+                    }
+                }
+                None => {}
+            }
+            inherited = true;
+            current = at.parent_id.as_deref().and_then(|p| self.node(p));
+        }
+        Ok(None)
+    }
+
+    /// The SSH connections to go through, nearest to this computer first.
+    pub fn jumps(&self, node: &Node) -> Result<Vec<&Node>, String> {
+        let mut jumps: Vec<&Node> = Vec::new();
+        while let Some(jump) = self.jump(jumps.last().copied().unwrap_or(node))? {
+            if jump.id == node.id || jumps.iter().any(|j| j.id == jump.id) {
+                return Err(format!(
+                    "\"{}\" can't be reached, because its jump hosts go around in a circle.",
+                    node.name
+                ));
+            }
+            jumps.push(jump);
+        }
+        jumps.reverse();
+        Ok(jumps)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.version > DOCUMENT_VERSION {
             return Err("This file was saved by a newer version of Gangway Remote.".into());
@@ -170,6 +232,20 @@ impl Document {
                     "The password for \"{}\" must be an op:// reference, not the password itself.",
                     node.name
                 ));
+            }
+        }
+        for node in &self.nodes {
+            let mut ports = HashSet::new();
+            for tunnel in &node.tunnels {
+                if tunnel.local_port == 0 || tunnel.port == 0 || tunnel.host.trim().is_empty() {
+                    return Err(format!("A tunnel of \"{}\" is incomplete.", node.name));
+                }
+                if !ports.insert(tunnel.local_port) {
+                    return Err(format!(
+                        "Two tunnels of \"{}\" use port {} on this computer.",
+                        node.name, tunnel.local_port
+                    ));
+                }
             }
         }
         for node in &self.nodes {
@@ -194,6 +270,12 @@ impl Document {
                 parent = p.parent_id.as_deref();
             }
         }
+        for node in &self.nodes {
+            match node.kind {
+                NodeKind::Folder => self.jump(node).map(drop)?,
+                _ => self.jumps(node).map(drop)?,
+            }
+        }
         Ok(())
     }
 }
@@ -214,6 +296,8 @@ mod tests {
             notes: String::new(),
             share_clipboard: true,
             auto_reconnect: true,
+            jump: None,
+            tunnels: Vec::new(),
         }
     }
 
@@ -240,6 +324,77 @@ mod tests {
     fn opens_files_from_before_there_were_tasks() {
         let old: Document = serde_json::from_str(r#"{"version":1,"nodes":[]}"#).unwrap();
         assert!(old.tasks.is_empty());
+    }
+
+    fn names(jumps: Result<Vec<&Node>, String>) -> Vec<String> {
+        jumps.unwrap().iter().map(|n| n.id.clone()).collect()
+    }
+
+    #[test]
+    fn goes_through_the_jump_host_of_the_folder_or_its_own() {
+        let mut site = node("site", None, NodeKind::Folder);
+        site.jump = Some("bastion".into());
+        let mut inner = node("inner", Some("site"), NodeKind::Ssh);
+        let mut direct = node("direct", Some("site"), NodeKind::Rdp);
+        direct.jump = Some(String::new());
+        let mut deep = node("deep", None, NodeKind::Telnet);
+        deep.jump = Some("inner".into());
+        let bastion = node("bastion", Some("site"), NodeKind::Ssh);
+        let d = doc(vec![
+            site.clone(),
+            inner.clone(),
+            direct.clone(),
+            deep.clone(),
+            bastion.clone(),
+        ]);
+        d.validate().unwrap();
+        assert_eq!(names(d.jumps(&inner)), ["bastion"]);
+        assert_eq!(names(d.jumps(&deep)), ["bastion", "inner"]);
+        assert!(names(d.jumps(&direct)).is_empty());
+        // It is in the folder it is the jump host of.
+        assert!(names(d.jumps(&bastion)).is_empty());
+
+        inner.jump = Some("inner".into());
+        assert!(doc(vec![inner]).validate().is_err());
+    }
+
+    #[test]
+    fn rejects_tunnels_that_cannot_open_together() {
+        let tunnel = |local_port, host: &str| Tunnel {
+            local_port,
+            host: host.into(),
+            port: 5432,
+        };
+        let with = |tunnels| {
+            let mut ssh = node("ssh", None, NodeKind::Ssh);
+            ssh.tunnels = tunnels;
+            doc(vec![ssh]).validate()
+        };
+        assert!(with(vec![tunnel(5432, "db"), tunnel(5433, "db")]).is_ok());
+        assert!(with(vec![tunnel(5432, "db"), tunnel(5432, "other")]).is_err());
+        assert!(with(vec![tunnel(5432, " ")]).is_err());
+    }
+
+    #[test]
+    fn rejects_jump_hosts_that_cannot_work() {
+        let with = |id: &str, jump: &str, kind| {
+            let mut node = node(id, None, kind);
+            node.jump = Some(jump.into());
+            node
+        };
+        let (a, b) = (with("a", "b", NodeKind::Ssh), with("b", "a", NodeKind::Ssh));
+        assert!(doc(vec![a.clone(), b])
+            .validate()
+            .unwrap_err()
+            .contains("circle"));
+        assert!(doc(vec![a.clone(), node("b", None, NodeKind::Rdp)])
+            .validate()
+            .unwrap_err()
+            .contains("stay an SSH connection"));
+        assert!(doc(vec![a]).validate().is_err());
+        assert!(doc(vec![with("folder", "gone", NodeKind::Folder)])
+            .validate()
+            .is_err());
     }
 
     #[test]

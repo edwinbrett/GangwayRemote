@@ -4,7 +4,10 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 use tauri::Manager;
 
-use crate::{session::SessionIo, store::Store};
+use crate::{
+    session::{route::Place, SessionIo},
+    store::Store,
+};
 
 const FILE: &str = "trusted-hosts.json";
 
@@ -12,15 +15,27 @@ const FILE: &str = "trusted-hosts.json";
 #[derive(Default)]
 pub struct TrustLock(Mutex<()>);
 
-/// True if `fingerprint` is already trusted for this host, or the user accepts it now.
+fn key(protocol: &str, place: &Place) -> String {
+    let mut key = format!(
+        "{protocol}://{}:{}",
+        place.host.to_ascii_lowercase(),
+        place.port
+    );
+    for jump in &place.via {
+        key += &format!(" via {}", jump.to_ascii_lowercase());
+    }
+    key
+}
+
+/// True if `fingerprint` is already trusted for this server, or the user accepts it now.
 pub async fn verify(
     io: &SessionIo,
     protocol: &str,
-    host: &str,
-    port: u16,
+    place: &Place,
     fingerprint: &str,
 ) -> Result<bool, String> {
-    let key = format!("{protocol}://{}:{port}", host.to_ascii_lowercase());
+    let key = key(protocol, place);
+    let Place { host, port, via } = place;
     let known: BTreeMap<String, String> = io.app.state::<Store>().load(FILE)?.unwrap_or_default();
     let previous = known.get(&key);
     if previous.is_some_and(|p| p == fingerprint) {
@@ -39,7 +54,12 @@ pub async fn verify(
     } else {
         (
             "Trust this server?",
-            format!("This is the first time you've connected to {host}:{port}."),
+            match via.last() {
+                Some(jump) => format!(
+                    "This is the first time you've connected to {host}:{port} through {jump}."
+                ),
+                None => format!("This is the first time you've connected to {host}:{port}."),
+            },
         )
     };
     if !io.ask_trust(title, message, fingerprint, changed).await {
@@ -53,4 +73,25 @@ pub async fn verify(
     known.insert(key, fingerprint.to_owned());
     store.save(FILE, &known)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_address_behind_a_jump_host_is_another_server() {
+        let mut place = Place {
+            host: "Localhost".into(),
+            port: 22,
+            via: Vec::new(),
+        };
+        // As saved before there were jump hosts.
+        assert_eq!(key("ssh", &place), "ssh://localhost:22");
+        place.via = vec!["Bastion:22".into(), "inner:22".into()];
+        assert_eq!(
+            key("ssh", &place),
+            "ssh://localhost:22 via bastion:22 via inner:22"
+        );
+    }
 }

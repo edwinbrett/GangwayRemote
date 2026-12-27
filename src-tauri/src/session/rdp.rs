@@ -29,18 +29,18 @@ use ironrdp_egfx::{
 };
 use ironrdp_tokio::{FramedWrite, TokioFramed};
 use sha2::{Digest, Sha256};
-use tokio::{net::TcpStream, sync::mpsc::UnboundedReceiver};
+use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
 use super::{
     clipboard::Sharing,
-    connect_tcp,
     retry::{caused_by_io, Failure, Retry},
+    route::{Route, Wire},
     RdpInput, Screen, SessionCommand, SessionIo,
 };
 use crate::{trust, Credentials};
 
-type Stream = ironrdp_tls::TlsStream<TcpStream>;
+type Stream = ironrdp_tls::TlsStream<Wire>;
 
 /// Frames sent to the UI and not yet drawn. The second is on its way while the first is drawn.
 const MAX_IN_FLIGHT: usize = 2;
@@ -157,8 +157,7 @@ fn config(
 }
 
 async fn connect(
-    host: &str,
-    port: u16,
+    route: &mut Route,
     credentials: &mut Credentials,
     size: DesktopSize,
     scale: u16,
@@ -176,7 +175,7 @@ async fn connect(
         Some(password) => password.clone(),
         None => io
             .ask_text(
-                "Sign in",
+                &format!("Sign in: {}", credentials.name),
                 &format!("Password for {}", credentials.username),
                 true,
             )
@@ -185,10 +184,10 @@ async fn connect(
             .ok_or("Cancelled.")?,
     };
 
-    let stream = connect_tcp(host, port).await?;
-    let address = stream
-        .local_addr()
-        .map_err(|e| Failure::lost(e.to_string()))?;
+    let stream = route.open(io).await?;
+    let address = stream.address;
+    let server = route.server();
+    let host = server.host.as_str();
     let mut framed = TokioFramed::new(stream);
     let display = DisplayControlClient::new(|_| Ok(Vec::new()));
     let graphics = GraphicsPipelineClient::new(Box::new(GraphicsHandler), h264_decoder())
@@ -231,7 +230,7 @@ async fn connect(
         let digest = Sha256::digest(&der);
         let hex: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
         let fingerprint = format!("SHA256 {}", hex.join(":"));
-        if !trust::verify(io, "rdp", host, port, &fingerprint).await? {
+        if !trust::verify(io, "rdp", &server, &fingerprint).await? {
             return Err("The server's certificate was not trusted.".into());
         }
     }
@@ -389,8 +388,7 @@ fn operations(input: RdpInput) -> Vec<Operation> {
 
 /// Keeps a typed password in `credentials`, for connecting again.
 pub async fn run(
-    host: &str,
-    port: u16,
+    route: &mut Route,
     credentials: &mut Credentials,
     screen: &mut Screen,
     share_clipboard: bool,
@@ -406,7 +404,7 @@ pub async fn run(
     let fail = |e: ironrdp::session::SessionError| format!("RDP error: {}", e.report());
     let (mut clipboard, channel) = share_clipboard.then(Sharing::new).unzip();
     let size = desktop_size(width, height);
-    let (connection, framed) = connect(host, port, credentials, size, scale, channel, io).await?;
+    let (connection, framed) = connect(route, credentials, size, scale, channel, io).await?;
 
     let (mut reader, mut writer) = ironrdp_tokio::split_tokio_framed(framed);
     let size = connection.desktop_size;
@@ -682,11 +680,7 @@ mod tests {
     fn splits_domain_from_user() {
         let credentials = Credentials {
             username: "CORP\\ana".into(),
-            domain: String::new(),
-            password: None,
-            private_key: None,
-            passphrase: None,
-            agent: None,
+            ..Default::default()
         };
         assert_eq!(
             split_user(&credentials),

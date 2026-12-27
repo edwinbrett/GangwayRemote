@@ -15,7 +15,7 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # installers in src-tauri/target/release/bundle
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs` for the pane layout, typed addresses, tasks and broadcast input.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs` for the pane layout, typed addresses, tasks, broadcast input and jump hosts.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and stand-ins for `op` and the 1Password SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
@@ -40,6 +40,20 @@ With **Any key the server accepts**, at most five keys are tried, since servers 
 ## Quick connect
 
 Type an address in the search box to connect without saving: `server`, `user@server:2222`, `ssh://server` or `[2001:db8::1]:3389`. Enter uses the protocol you used last, unless the address or port says otherwise. Right-click the tab to save the connection.
+
+## Jump hosts
+
+To reach a server through another one, set **Jump host** in its connection to an SSH connection you have saved. Set it on a folder to use it for everything inside. RDP and Telnet work too, and a jump host can have a jump host of its own. Each one signs in with its own saved credentials, so the servers behind it never see them, and it only passes on what is already encrypted, except for Telnet.
+
+The jump host's SSH server has to allow TCP forwarding. Host names are looked up from the jump host, not from this computer. A server's identity is remembered together with the way it was reached, so you are asked to trust it again after setting or changing its jump host.
+
+## Tunnels
+
+An SSH connection can open ports on this computer that lead to places its server can reach, such as a database or an internal web page. Add them under **Tunnels** in the connection: with 15432 → `db.internal` 5432, a program here that connects to `localhost:15432` reaches the database. They open when the session connects, also after a reconnect, and close with it.
+
+**Tunnels**, at the right of the session's tab strip, lists them and copies an address. It turns into **Tunnel problem** if a port is already taken, for example by a second tab of the same connection, or if the server couldn't connect to the other end. The rest of the session carries on.
+
+Only programs on this computer can use a tunnel, not others on the network. But that is any program, without signing in.
 
 ## Reconnecting
 
@@ -86,7 +100,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/ssh_agent.rs` | Lists keys in the 1Password SSH agent and signs in with them |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |
-| `src-tauri/src/session/` | One module per protocol, plus reconnecting, files over SFTP and the RDP clipboard. Each session runs on its own thread |
+| `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the RDP clipboard. Each session runs on its own thread |
 
 Connections are saved in the system's app config folder (`%APPDATA%\app.gangwayremote.desktop` on Windows). The app used to be called Session Manager: on its first start it copies connections and trusted servers from that version's folder, and leaves the originals there. Set `GANGWAY_DATA_DIR` to use another folder, for example when testing.
 

@@ -40,6 +40,7 @@ interface Props {
   /** Something was typed or pasted here, and has been sent. */
   onTyped: (data: string) => void;
   onHandle: (handle: Handle | null) => void;
+  onTunnels: (tunnels: api.OpenTunnel[]) => void;
   files: api.FilesView;
   onFiles: (files: api.FilesView) => void;
   style: React.CSSProperties;
@@ -57,13 +58,13 @@ export function SessionView({ style, ...props }: Props) {
   );
 }
 
-const STARTING: api.Status = { state: "connecting", message: "Connecting…", error: null, waiting: null, prompts: [], transfers: [] };
+const STARTING: api.Status = { state: "connecting", message: "Connecting…", error: null, waiting: null, prompts: [], transfers: [], tunnels: [] };
 
 /** Without a connection nothing is under way. */
 const ended = (transfers: api.Transfer[]) =>
   transfers.map((t) => (api.underWay(t) ? { ...t, state: "failed" as const, error: "The connection ended." } : t));
 
-function Attempt({ node, resume, pending, visible, focused, files, onFiles, onState, onFocus, onTyped, onHandle, onRetry }: Omit<Props, "style" | "command" | "broadcast"> & { pending: React.RefObject<string | undefined>; onRetry: () => void }) {
+function Attempt({ node, resume, pending, visible, focused, files, onFiles, onState, onFocus, onTyped, onHandle, onTunnels, onRetry }: Omit<Props, "style" | "command" | "broadcast"> & { pending: React.RefObject<string | undefined>; onRetry: () => void }) {
   const [status, setStatus] = useState(resume?.status ?? STARTING);
   // The same, but never behind, for handing over.
   const latest = useRef(status);
@@ -74,6 +75,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
     latest.current = { ...latest.current, ...change };
     setStatus(latest.current);
     if (change.state) onState(change.state);
+    if (change.tunnels) onTunnels(change.tunnels);
   };
 
   useEffect(() => {
@@ -84,7 +86,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
     let leaving = false;
     let heard = 0;
     let settling = 0;
-    update({ state: latest.current.state });
+    update({ state: latest.current.state, tunnels: latest.current.tunnels });
 
     const view = node.kind === "rdp" ? startDesktop(surface.current!, id) : startTerminal(surface.current!, id, onTyped);
     focus.current = view.focus;
@@ -117,7 +119,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
           return runPending();
         case "waiting":
           view.enable(false);
-          return update({ state: "connecting", prompts: [], transfers: ended(latest.current.transfers), waiting: { error: event.error, until: Date.now() + event.seconds * 1000 } });
+          return update({ state: "connecting", prompts: [], tunnels: [], transfers: ended(latest.current.transfers), waiting: { error: event.error, until: Date.now() + event.seconds * 1000 } });
         case "prompt":
           return update({ prompts: [...latest.current.prompts, { id: event.id, prompt: event.prompt }] });
         case "transfer": {
@@ -126,9 +128,11 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
           const known = old.some((t) => t.id === transfer.id);
           return update({ transfers: known ? old.map((t) => (t.id === transfer.id ? transfer : t)) : [...old, transfer] });
         }
+        case "tunnels":
+          return update({ tunnels: event.tunnels });
         case "closed":
           view.enable(false);
-          return update({ state: "closed", error: event.error, waiting: null, prompts: [], transfers: ended(latest.current.transfers) });
+          return update({ state: "closed", error: event.error, waiting: null, prompts: [], tunnels: [], transfers: ended(latest.current.transfers) });
       }
     };
     const onData = (data: Uint8Array) => {
@@ -241,7 +245,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
           )}
         </div>
       )}
-      {prompt && focused && <PromptDialog key={prompt.id} host={node.name || node.host} prompt={prompt.prompt} onAnswer={answer} />}
+      {prompt && focused && <PromptDialog key={prompt.id} prompt={prompt.prompt} onAnswer={answer} />}
     </>
   );
 }

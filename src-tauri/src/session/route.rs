@@ -1,0 +1,229 @@
+//! Reaching a server, directly or through SSH servers in front of it.
+
+use std::{
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::Mutex,
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use russh::{client::Handle, ChannelOpenFailure};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use super::{
+    connect_tcp,
+    retry::Failure,
+    ssh::{self, Client},
+    SessionIo,
+};
+use crate::Credentials;
+
+/// A server, and what it was reached through. The same address behind two jump hosts can be two
+/// different machines, so an identity is only trusted for the way it was reached.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub host: String,
+    pub port: u16,
+    /// Addresses of the jump hosts, nearest to this computer first.
+    pub via: Vec<String>,
+}
+
+/// An SSH server to go through.
+pub struct Hop {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub credentials: Credentials,
+}
+
+pub struct Route {
+    pub host: String,
+    pub port: u16,
+    /// Nearest to this computer first.
+    pub hops: Vec<Hop>,
+}
+
+impl Route {
+    /// The jump host at `index`, or after the last one the server itself.
+    fn stop(&self, index: usize) -> Place {
+        let (host, port) = match self.hops.get(index) {
+            Some(hop) => (&hop.host, hop.port),
+            None => (&self.host, self.port),
+        };
+        let before = self.hops.iter().take(index);
+        Place {
+            host: host.clone(),
+            port,
+            via: before.map(|h| format!("{}:{}", h.host, h.port)).collect(),
+        }
+    }
+
+    pub fn server(&self) -> Place {
+        self.stop(self.hops.len())
+    }
+
+    /// Connects to the server, signing in to the jump hosts on the way. What is typed for that is
+    /// kept for connecting again.
+    pub async fn open(&mut self, io: &SessionIo) -> Result<Wire, Failure> {
+        let connecting = |place: &Place| io.status(format!("Connecting to {}…", place.host));
+        let first = self.stop(0);
+        connecting(&first);
+        let stream = connect_tcp(&first.host, first.port).await?;
+        let mut wire = Wire {
+            address: stream
+                .local_addr()
+                .map_err(|e| Failure::lost(e.to_string()))?,
+            stream: Mutex::new(Box::new(stream)),
+            jump: None,
+        };
+        for index in 0..self.hops.len() {
+            let (place, next) = (self.stop(index), self.stop(index + 1));
+            let hop = &mut self.hops[index];
+            let address = wire.address;
+            let handle = ssh::sign_in(wire, place, &mut hop.credentials, io)
+                .await
+                .map_err(|f| Failure {
+                    message: format!("Jump host \"{}\": {}", hop.name, f.message),
+                    ..f
+                })?;
+            connecting(&next);
+            wire = Wire::through(handle, address, &hop.name, &next).await?;
+        }
+        Ok(wire)
+    }
+}
+
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
+/// A connection to a server. Dropping it also disconnects from the jump hosts.
+pub struct Wire {
+    // Before `jump`, so that it closes while there still is a connection to close it on.
+    // Never locked: it only makes this `Sync`, which IronRDP asks for.
+    stream: Mutex<Box<dyn Stream>>,
+    /// Runs the connection to the last jump host, which in turn owns the one before it.
+    jump: Option<Handle<Client>>,
+    /// This computer's end of the first connection.
+    pub address: SocketAddr,
+}
+
+impl Wire {
+    fn stream(&mut self) -> Pin<&mut Box<dyn Stream>> {
+        Pin::new(self.stream.get_mut().unwrap())
+    }
+
+    async fn through(
+        jump: Handle<Client>,
+        address: SocketAddr,
+        name: &str,
+        to: &Place,
+    ) -> Result<Self, Failure> {
+        let place = format!("{}:{}", to.host, to.port);
+        // Servers log the originator, and are told nothing about this computer.
+        let opening = jump.channel_open_direct_tcpip(&to.host, to.port.into(), "127.0.0.1", 0);
+        let channel = tokio::time::timeout(Duration::from_secs(20), opening)
+            .await
+            .map_err(|_| Failure::lost(format!("{place} didn't respond to \"{name}\".")))?
+            .map_err(|e| refused(e, name, &place))?;
+        Ok(Self {
+            stream: Mutex::new(Box::new(channel.into_stream())),
+            jump: Some(jump),
+            address,
+        })
+    }
+}
+
+/// Why an SSH server didn't connect to `place`.
+pub fn refused(error: russh::Error, name: &str, place: &str) -> Failure {
+    match error {
+        russh::Error::ChannelOpenFailure(ChannelOpenFailure::AdministrativelyProhibited) => {
+            format!("\"{name}\" doesn't allow connections to {place}. Its SSH server may have TCP forwarding turned off.").into()
+        }
+        russh::Error::ChannelOpenFailure(ChannelOpenFailure::UnknownChannelType) => {
+            format!("\"{name}\" can't pass connections on to other servers.").into()
+        }
+        russh::Error::ChannelOpenFailure(_) => {
+            Failure::lost(format!("\"{name}\" couldn't connect to {place}."))
+        }
+        e => Failure::lost(format!("The connection to \"{name}\" was lost: {e}")),
+    }
+}
+
+impl AsyncRead for Wire {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = self.stream().poll_read(cx, buf);
+        // Losing the jump host looks like the server hanging up, which wouldn't be retried.
+        let ended = matches!(result, Poll::Ready(Ok(()))) && buf.filled().len() == before;
+        if ended && buf.remaining() > 0 && self.jump.as_ref().is_some_and(Handle::is_closed) {
+            let message = "the jump host disconnected";
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::ConnectionReset, message)));
+        }
+        result
+    }
+}
+
+impl AsyncWrite for Wire {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.stream().poll_write(cx, data)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.stream().poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.stream().poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::retry::Retry;
+
+    fn hop(host: &str) -> Hop {
+        Hop {
+            name: host.into(),
+            host: host.into(),
+            port: 22,
+            credentials: Credentials::default(),
+        }
+    }
+
+    #[test]
+    fn each_stop_knows_what_it_was_reached_through() {
+        let route = Route {
+            host: "db".into(),
+            port: 3389,
+            hops: vec![hop("outer"), hop("inner")],
+        };
+        assert!(route.stop(0).via.is_empty());
+        assert_eq!(route.stop(1).via, ["outer:22"]);
+        let server = route.server();
+        assert_eq!((server.host.as_str(), server.port), ("db", 3389));
+        assert_eq!(server.via, ["outer:22", "inner:22"]);
+    }
+
+    #[test]
+    fn only_a_refusal_by_policy_is_final() {
+        let refusal =
+            |reason| refused(russh::Error::ChannelOpenFailure(reason), "Bastion", "db:22").retry;
+        assert_eq!(
+            refusal(ChannelOpenFailure::AdministrativelyProhibited),
+            Retry::No
+        );
+        // The server behind it may be restarting.
+        assert_eq!(refusal(ChannelOpenFailure::ConnectFailed), Retry::Yes);
+    }
+}

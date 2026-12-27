@@ -88,6 +88,8 @@ fn node(kind: NodeKind, name: &str, parent_id: Option<String>) -> Node {
         notes: String::new(),
         share_clipboard: true,
         auto_reconnect: true,
+        jump: None,
+        tunnels: Vec::new(),
     }
 }
 

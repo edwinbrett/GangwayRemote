@@ -8,8 +8,13 @@ use russh::{
 use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
-use super::{connect_tcp, files, retry::Failure, Screen, SessionCommand, SessionIo, MAX_UNACKED};
-use crate::{ssh_agent, trust, Credentials};
+use super::{
+    files,
+    retry::Failure,
+    route::{Place, Route, Wire},
+    tunnels, Screen, SessionCommand, SessionIo, MAX_UNACKED,
+};
+use crate::{model::Tunnel, ssh_agent, trust, Credentials};
 
 const PASSWORD_ATTEMPTS: usize = 3;
 /// Servers usually hang up at the sixth refusal, so this leaves one for a password.
@@ -17,8 +22,7 @@ const AGENT_KEYS: usize = 5;
 
 pub struct Client {
     io: SessionIo,
-    host: String,
-    port: u16,
+    place: Place,
 }
 
 impl client::Handler for Client {
@@ -29,7 +33,7 @@ impl client::Handler for Client {
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
-        match trust::verify(&self.io, "ssh", &self.host, self.port, &fingerprint).await {
+        match trust::verify(&self.io, "ssh", &self.place, &fingerprint).await {
             Ok(trusted) => Ok(trusted),
             Err(message) => {
                 self.io.status(message);
@@ -49,21 +53,17 @@ fn sign_in_error(e: russh::Error) -> Failure {
 }
 
 /// Keeps what was typed to sign in, for connecting again.
-pub async fn run(
-    host: &str,
-    port: u16,
+pub async fn sign_in(
+    stream: Wire,
+    place: Place,
     credentials: &mut Credentials,
-    screen: &mut Screen,
     io: &SessionIo,
-    commands: &mut UnboundedReceiver<SessionCommand>,
-) -> Result<(), Failure> {
+) -> Result<Handle<Client>, Failure> {
     let mut config = client::Config::default();
     config.keepalive_interval = Some(Duration::from_secs(15));
-    let stream = connect_tcp(host, port).await?;
     let handler = Client {
         io: io.clone(),
-        host: host.into(),
-        port,
+        place,
     };
     let mut handle = client::connect_stream(Arc::new(config), stream, handler)
         .await
@@ -74,7 +74,19 @@ pub async fn run(
 
     io.status("Signing in…");
     authenticate(&mut handle, credentials, io).await?;
+    Ok(handle)
+}
 
+pub async fn run(
+    route: &mut Route,
+    forward: &[Tunnel],
+    credentials: &mut Credentials,
+    screen: &mut Screen,
+    io: &SessionIo,
+    commands: &mut UnboundedReceiver<SessionCommand>,
+) -> Result<(), Failure> {
+    let stream = route.open(io).await?;
+    let handle = sign_in(stream, route.server(), credentials, io).await?;
     let handle = Arc::new(handle);
     let _files = files::share(io, handle.clone());
 
@@ -98,6 +110,7 @@ pub async fn run(
         .await
         .map_err(|e| Failure::lost(format!("The server didn't open a shell: {e}")))?;
     io.connected();
+    let _tunnels = tunnels::open(forward, &handle, &credentials.name, io).await;
 
     let mut unacked = 0usize;
     let mut exited = false;
@@ -139,6 +152,8 @@ async fn authenticate(
 ) -> Result<(), Failure> {
     let error = sign_in_error;
     let user = credentials.username.as_str();
+    let name = credentials.name.as_str();
+    let title = format!("Sign in: {name}");
 
     // Finds out which methods the server offers, and succeeds if it needs none.
     let mut methods = match handle
@@ -171,7 +186,7 @@ async fn authenticate(
                     let passphrase = match credentials.passphrase.take() {
                         Some(passphrase) => passphrase,
                         None => io
-                            .ask_text("Unlock private key", "Passphrase", true)
+                            .ask_text(&format!("Unlock private key: {name}"), "Passphrase", true)
                             .await
                             .map(Zeroizing::new)
                             .ok_or("Cancelled.")?,
@@ -203,7 +218,7 @@ async fn authenticate(
 
     let mut saved = credentials.password.clone();
     if methods.contains(&MethodKind::KeyboardInteractive) {
-        match keyboard_interactive(handle, user, &mut saved, io).await? {
+        match keyboard_interactive(handle, user, name, &mut saved, io).await? {
             Some(remaining) => methods = remaining,
             None => {
                 credentials.password = saved;
@@ -219,7 +234,7 @@ async fn authenticate(
         let password = match saved.take() {
             Some(password) => password,
             None => io
-                .ask_text("Sign in", &format!("Password for {user}"), true)
+                .ask_text(&title, &format!("Password for {user}"), true)
                 .await
                 .map(Zeroizing::new)
                 .ok_or("Cancelled.")?,
@@ -317,6 +332,7 @@ async fn agent_key(
 async fn keyboard_interactive(
     handle: &mut Handle<Client>,
     user: &str,
+    server: &str,
     saved: &mut Option<Zeroizing<String>>,
     io: &SessionIo,
 ) -> Result<Option<MethodSet>, Failure> {
@@ -341,6 +357,7 @@ async fn keyboard_interactive(
             } => return Ok(Some(remaining_methods)),
             KeyboardInteractiveAuthResponse::InfoRequest { name, prompts, .. } => {
                 let title = if name.is_empty() { "Sign in" } else { &name };
+                let title = format!("{title}: {server}");
                 let mut answers = Vec::with_capacity(prompts.len());
                 for prompt in prompts {
                     let wants_password =
@@ -349,7 +366,7 @@ async fn keyboard_interactive(
                         Some(password) => password.to_string(),
                         None => {
                             let answer = io
-                                .ask_text(title, &prompt.prompt, !prompt.echo)
+                                .ask_text(&title, &prompt.prompt, !prompt.echo)
                                 .await
                                 .ok_or("Cancelled.")?;
                             if wants_password {
