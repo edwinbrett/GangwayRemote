@@ -205,7 +205,7 @@ export function App() {
             <p className="muted">Connect without saving</p>
             {address.kinds.map((kind) => (
               <button key={kind} onClick={() => quickConnect(kind)}>
-                <span className="kind">{kind === "telnet" ? "TEL" : kind.toUpperCase()}</span>
+                <span className="kind">{api.badge(kind)}</span>
                 <span className="name">
                   {address.username && `${address.username}@`}
                   {address.host}
@@ -233,7 +233,7 @@ export function App() {
               }}
               onDoubleClick={() => node.kind !== "folder" && open(node)}
             >
-              <span className="kind">{node.kind === "folder" ? (collapsed.has(node.id) ? "▸" : "▾") : node.kind === "telnet" ? "TEL" : node.kind.toUpperCase()}</span>
+              <span className="kind">{node.kind === "folder" ? (collapsed.has(node.id) ? "▸" : "▾") : api.badge(node.kind)}</span>
               <span className="name">{node.name}</span>
             </div>
           ))}

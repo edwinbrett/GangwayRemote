@@ -71,7 +71,7 @@ export function ImportDialog({ files, folders, onCancel, onImport }: {
       <ul className="found" tabIndex={0} aria-label="Connections found">
         {connections.map((n) => (
           <li key={n.id}>
-            <span className="kind">{n.kind === "telnet" ? "TEL" : n.kind.toUpperCase()}</span>
+            <span className="kind">{api.badge(n.kind)}</span>
             <span className="name">{n.name}</span>
             <span className="muted">
               {n.host}

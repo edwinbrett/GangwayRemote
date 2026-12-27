@@ -9,6 +9,7 @@ import { testBroadcast } from "./broadcast.mjs";
 import { JUMP_NODES, testJump } from "./jump.mjs";
 import { TASKS, testTasks } from "./tasks.mjs";
 import { testTunnels, TUNNEL_NODES } from "./tunnels.mjs";
+import { testVnc, VNC_NODES } from "./vnc.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -37,6 +38,7 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   node("dropcast", "Unsteady in a broadcast", "ssh", 2522, cred("inherit"), "keys"),
   ...JUMP_NODES,
   ...TUNNEL_NODES,
+  ...VNC_NODES,
 ], tasks: TASKS }));
 
 const places = prepare(out);
@@ -372,7 +374,8 @@ try {
     });
   }
 
-  await step("clipboard", async () => {
+  /** Lends the clipboard to a test, then puts back what was on it. */
+  const withClipboard = async (work) => {
     const helper = spawn("powershell", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", path.join(import.meta.dirname, "clipboard.ps1")], { stdio: ["pipe", "pipe", "inherit"] });
     let buffer = "";
     helper.stdout.on("data", (d) => (buffer += d));
@@ -387,6 +390,16 @@ try {
     const refocus = () => js(`(() => { const c = document.querySelector(".session:not([hidden]) canvas"); c.blur(); c.focus(); })()`);
     try {
       await reply();
+      await work({ ask, getText, refocus });
+    } finally {
+      const ended = new Promise((r) => helper.on("exit", r));
+      helper.stdin.end();
+      await ended;
+    }
+  };
+
+  await step("clipboard", async () => {
+    await withClipboard(async ({ ask, getText, refocus }) => {
       let from = log.length;
       await ask("set " + Buffer.from("from this PC \u00e9\u2713").toString("base64"));
       await refocus();
@@ -424,11 +437,7 @@ try {
       await shot("7-editor-light");
       await cdp("Emulation.setEmulatedMedia", { features: [] });
       await button("Cancel");
-    } finally {
-      const ended = new Promise((r) => helper.on("exit", r));
-      helper.stdin.end();
-      await ended;
-    }
+    });
   });
 
   const tabNames = () => js(`[...document.querySelectorAll(".tabs")].map((s) => [...s.querySelectorAll('[role="tab"]')].map((b) => b.textContent).join(","))`);
@@ -564,16 +573,16 @@ try {
     check("Import: an encrypted document is explained", saved().length === before);
 
     await choose(fileURLToPath(new URL("import/sample.rtsz", import.meta.url)), rdp, broken);
-    await until("preview", async () => (await dialog()).includes("Import 5 connections in 2 folders"));
+    await until("preview", async () => (await dialog()).includes("Import 6 connections in 2 folders"));
     const preview = await dialog();
-    check("Import: shows what it found and what it left out first", preview.includes("Accounts PC") && preview.includes("1 VNC") && preview.includes("locked.rtsz") && saved().length === before);
+    check("Import: shows what it found and what it left out first", preview.includes("Accounts PC") && preview.includes("v.example.test") && preview.includes("1 template") && preview.includes("locked.rtsz") && saved().length === before);
     await shot("12-import");
     await js(`(() => { const s = document.querySelector("dialog select"); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, "lab"); s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await button("Import");
     await until("import to finish", async () => (await dialog()) === "");
     const nodes = saved();
     const named = (name) => nodes.find((n) => n.name === name);
-    check("Import: keeps folders and puts them where asked", nodes.length === before + 7 && named("Sample plain").parentId === "lab" && named("DC1").parentId === named("Servers & more").id && named("Accounts PC").parentId === "lab");
+    check("Import: keeps folders and puts them where asked", nodes.length === before + 8 && named("Vnc").kind === "vnc" && named("Sample plain").parentId === "lab" && named("DC1").parentId === named("Servers & more").id && named("Accounts PC").parentId === "lab");
     await shot("13-imported");
     await openNode(named("Accounts PC").id);
     await until("password prompt", async () => (await dialog()).includes("Password for user"));
@@ -696,7 +705,7 @@ try {
     await text("user@127.0.0.1:2222");
     const offered = () => js(`[...document.querySelectorAll(".quick button")].map((b) => b.innerText.replace(/\\s+/g, " ").trim()).join()`);
     await until("choices", offered);
-    check("Quick connect: offers each protocol", (await offered()) === "RDP user@127.0.0.1 port 2222,SSH user@127.0.0.1 port 2222,TEL user@127.0.0.1 port 2222", await offered());
+    check("Quick connect: offers each protocol", (await offered()) === "RDP user@127.0.0.1 port 2222,SSH user@127.0.0.1 port 2222,TEL user@127.0.0.1 port 2222,VNC user@127.0.0.1 port 2222", await offered());
     await shot("17-quick");
     await js(`document.querySelectorAll(".quick button")[1].click()`);
     await until("password prompt", async () => (await dialog()).includes("Password for user"));
@@ -744,6 +753,14 @@ try {
     }));
 
   await step("jump", () => testJump({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, goodPicture, desktopBox, unsteadyLink, logged: (from) => log.slice(from) }));
+
+  await step("vnc", () =>
+    testVnc({
+      check, until, sleep, js, text, press, click, cdp, button, dialog, notice, shot, openNode, choose, newWindow, unsteadyLink, withClipboard, quadrants, goodPicture, pixel, near, desktopBox, timeDesktop, mainWindow,
+      use: (socket) => (ws = socket),
+      logged: (from) => log.slice(from),
+      onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+    }));
 
   await step("tunnels", () =>
     testTunnels({

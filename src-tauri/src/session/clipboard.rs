@@ -1,4 +1,4 @@
-//! Two-way text and image clipboard for RDP.
+//! Two-way text and image clipboard for RDP. VNC uses `local` for its text.
 //!
 //! What the server copies is fetched straight away. What is copied here is only offered, and is
 //! read when the server asks for it. The UI says when the desktop gets the focus, which is when
@@ -176,7 +176,7 @@ impl Sharing {
 }
 
 /// This computer's clipboard.
-mod local {
+pub mod local {
     use super::*;
 
     /// Kept for the life of the app: on Linux the contents go away with it.
@@ -224,6 +224,19 @@ mod local {
         } else {
             with(|c| c.get_image()).map(|_| IMAGE)
         }
+    }
+
+    pub fn text() -> Option<String> {
+        with(|c| c.get_text())
+    }
+
+    /// Takes any line endings.
+    pub fn set_text(text: String) {
+        let mut text = text.replace("\r\n", "\n");
+        if cfg!(windows) {
+            text = text.replace('\n', "\r\n");
+        }
+        with(|c| c.set_text(text));
     }
 
     pub fn read(format: ClipboardFormatId) -> Option<FormatDataResponse<'static>> {

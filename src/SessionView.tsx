@@ -7,6 +7,7 @@ import * as api from "./api";
 import { inputFor, isTyped } from "./broadcast";
 import { FilePanel } from "./FilePanel";
 import { PromptDialog } from "./PromptDialog";
+import { keyboard } from "./keysyms";
 import { SCANCODES } from "./scancodes";
 
 export interface Handle {
@@ -88,7 +89,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
     let settling = 0;
     update({ state: latest.current.state, tunnels: latest.current.tunnels });
 
-    const view = node.kind === "rdp" ? startDesktop(surface.current!, id) : startTerminal(surface.current!, id, onTyped);
+    const view = api.isDesktop(node.kind) ? startDesktop(surface.current!, id, node.kind === "vnc") : startTerminal(surface.current!, id, onTyped);
     focus.current = view.focus;
     view.enable(latest.current.state === "connected");
 
@@ -202,7 +203,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
 
   return (
     <>
-      <div ref={surface} className={`surface ${node.kind === "rdp" ? "desktop" : "terminal"}`} />
+      <div ref={surface} className={`surface ${api.isDesktop(node.kind) ? "desktop" : "terminal"}`} />
       {files.open && (
         <FilePanel
           session={session.current}
@@ -360,7 +361,8 @@ function startTerminal(element: HTMLElement, id: string, onTyped: (data: string)
   };
 }
 
-function startDesktop(element: HTMLElement, id: string): View {
+/** `symbols`: send what keys type instead of which keys they are. */
+function startDesktop(element: HTMLElement, id: string, symbols: boolean): View {
   const canvas = document.createElement("canvas");
   canvas.tabIndex = 0;
   // Invisible until the server says how big the desktop is.
@@ -368,7 +370,7 @@ function startDesktop(element: HTMLElement, id: string): View {
   element.append(canvas);
   const context = canvas.getContext("2d", { alpha: false })!;
   let enabled = false;
-  const send = (input: api.RdpInput) => void (enabled && api.sessionRdpInput(id, input));
+  const send = (input: api.DesktopInput) => void (enabled && api.sessionDesktopInput(id, input));
   // Ask for the display's real pixels. Otherwise a scaled display stretches the picture.
   const size = () => {
     const ratio = window.devicePixelRatio;
@@ -428,7 +430,13 @@ function startDesktop(element: HTMLElement, id: string): View {
     },
     { passive: false },
   );
+  const keys = keyboard((keysym, down) => send({ type: "symbol", keysym, down }));
   const key = (down: boolean) => (event: KeyboardEvent) => {
+    if (symbols) {
+      event.preventDefault();
+      event.stopPropagation();
+      return keys.press(event, down);
+    }
     const scancode = SCANCODES[event.code];
     if (scancode === undefined) return;
     event.preventDefault();
@@ -438,7 +446,10 @@ function startDesktop(element: HTMLElement, id: string): View {
   canvas.addEventListener("keydown", key(true));
   canvas.addEventListener("keyup", key(false));
   // Otherwise Alt+Tab leaves Alt held down on the server.
-  canvas.addEventListener("blur", () => send({ type: "releaseAll" }));
+  canvas.addEventListener("blur", () => {
+    keys.clear();
+    send({ type: "releaseAll" });
+  });
   canvas.addEventListener("focus", () => send({ type: "focus" }));
 
   let requested = size();
@@ -465,7 +476,7 @@ function startDesktop(element: HTMLElement, id: string): View {
   };
   density.addEventListener("change", onDensity);
 
-  // See `session/rdp.rs` for the format.
+  // See `session/picture.rs` for the format.
   const draw = (words: Uint16Array, bytes: ArrayBuffer) => {
     if (canvas.width !== words[2] || canvas.height !== words[3]) {
       canvas.width = words[2];

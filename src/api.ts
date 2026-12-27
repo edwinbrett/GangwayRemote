@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-export type Kind = "folder" | "rdp" | "ssh" | "telnet";
+export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc";
 export type CredentialMode = "inherit" | "prompt" | "onepassword";
 
 export interface Credential {
@@ -26,6 +26,8 @@ export interface Node {
   credential: Credential;
   notes: string;
   shareClipboard: boolean;
+  /** VNC only: watch without touching. */
+  viewOnly: boolean;
   autoReconnect: boolean;
   /** The SSH connection to go through. Empty to connect directly, null for the folder's. */
   jump: string | null;
@@ -102,8 +104,10 @@ export interface Transfer {
 }
 export const underWay = (t: Transfer) => t.state === "queued" || t.state === "running";
 
-export type RdpInput =
+export type DesktopInput =
+  /** RDP takes a key's place on the keyboard, and VNC what it types. */
   | { type: "key"; scancode: number; down: boolean }
+  | { type: "symbol"; keysym: number; down: boolean }
   | { type: "mouseMove"; x: number; y: number }
   | { type: "mouseButton"; button: number; down: boolean; x: number; y: number }
   | { type: "wheel"; vertical: boolean; units: number }
@@ -112,7 +116,11 @@ export type RdpInput =
 
 export type Answer = { text: string } | { confirm: boolean } | null;
 
-export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23 };
+export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23, vnc: 5900 };
+
+/** Shown next to a connection's name. */
+export const badge = (kind: Kind) => (kind === "telnet" ? "TEL" : kind.toUpperCase());
+export const isDesktop = (kind: Kind) => kind === "rdp" || kind === "vnc";
 
 export const newNode = (kind: Kind, parentId: string | null): Node => ({
   id: crypto.randomUUID(),
@@ -124,6 +132,7 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   credential: { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "", sshAgent: false, agentKey: "", agentKeyName: "" },
   notes: "",
   shareClipboard: true,
+  viewOnly: false,
   autoReconnect: true,
   jump: null,
   tunnels: [],
@@ -250,7 +259,7 @@ export const sessionInput = (id: string, data: string) => invoke("session_input"
 export const sessionResize = (id: string, width: number, height: number, scale = 100) =>
   invoke("session_resize", { id, width, height, scale });
 export const sessionAck = (id: string, bytes: number) => invoke("session_ack", { id, bytes });
-export const sessionRdpInput = (id: string, input: RdpInput) => invoke("session_rdp_input", { id, input });
+export const sessionDesktopInput = (id: string, input: DesktopInput) => invoke("session_desktop_input", { id, input });
 export const closeSession = (id: string) => invoke("close_session", { id });
 export const answerPrompt = (id: string, answer: Answer) =>
   // Dropping a text prompt counts as cancelling it.

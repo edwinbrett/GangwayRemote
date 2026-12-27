@@ -2,13 +2,16 @@
 
 pub mod clipboard;
 pub mod files;
+pub mod picture;
 pub mod rdp;
 pub mod retry;
 pub mod route;
 pub mod ssh;
 pub mod telnet;
 pub mod telnet_proto;
+pub mod tls;
 pub mod tunnels;
+pub mod vnc;
 
 use std::{
     collections::HashMap,
@@ -30,9 +33,15 @@ pub const MAX_UNACKED: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum RdpInput {
+pub enum DesktopInput {
+    /// A key by its place on the keyboard, for RDP.
     Key {
         scancode: u16,
+        down: bool,
+    },
+    /// A key by what it types, as an X11 keysym, for VNC.
+    Symbol {
+        keysym: u32,
         down: bool,
     },
     MouseMove {
@@ -68,7 +77,7 @@ pub enum SessionCommand {
     Input(Vec<u8>),
     Resize(Screen),
     Ack(usize),
-    Rdp(RdpInput),
+    Desktop(DesktopInput),
     /// Another window took over. It has none of the picture, and owes no acknowledgements.
     Attached,
     /// Connect again now instead of when the wait is over.
@@ -146,7 +155,7 @@ enum Message {
 }
 
 /// Where a session's output goes. While a tab moves between windows it goes nowhere, and waits.
-/// Terminals stop at `MAX_UNACKED` and RDP after two frames, so little can pile up.
+/// Terminals stop at `MAX_UNACKED` and desktops after two frames, so little can pile up.
 #[derive(Default)]
 pub struct Link {
     channels: Option<Channels>,

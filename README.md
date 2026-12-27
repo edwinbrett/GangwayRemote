@@ -3,7 +3,7 @@
   <img src="src/assets/logo-on-light.svg" alt="Gangway Remote" width="420">
 </picture>
 
-A desktop app for RDP, SSH and Telnet sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
+A desktop app for RDP, VNC, SSH and Telnet sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
 
 ## Run it
 
@@ -15,9 +15,9 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # installers in src-tauri/target/release/bundle
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs` for the pane layout, typed addresses, tasks, broadcast input and jump hosts.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
 
-End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and stand-ins for `op` and the 1Password SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
+End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP and VNC servers and stand-ins for `op` and the 1Password SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
 ```
 node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
@@ -43,9 +43,17 @@ Type an address in the search box to connect without saving: `server`, `user@ser
 
 ## Jump hosts
 
-To reach a server through another one, set **Jump host** in its connection to an SSH connection you have saved. Set it on a folder to use it for everything inside. RDP and Telnet work too, and a jump host can have a jump host of its own. Each one signs in with its own saved credentials, so the servers behind it never see them, and it only passes on what is already encrypted, except for Telnet.
+To reach a server through another one, set **Jump host** in its connection to an SSH connection you have saved. Set it on a folder to use it for everything inside. RDP, VNC and Telnet work too, and a jump host can have a jump host of its own. Each one signs in with its own saved credentials, so the servers behind it never see them, and it only passes on what is already encrypted, except for Telnet and most VNC.
 
 The jump host's SSH server has to allow TCP forwarding. Host names are looked up from the jump host, not from this computer. A server's identity is remembered together with the way it was reached, so you are asked to trust it again after setting or changing its jump host.
+
+## VNC
+
+Signs in with a VNC password, with a Mac's own user name and password (Screen Sharing), or without any. Leave the user name empty for servers that only have a password. If a server offers encryption with a certificate (VeNCrypt X509), that is used first, and you are asked to trust the certificate.
+
+**Most VNC servers encrypt nothing but the password, and that only weakly.** Your screen and everything you type can be read on the way, so on a network you don't trust, set an SSH server next to it as the jump host.
+
+Keys are sent as the characters they type here, whatever the keyboard layout on the server. **View only** in the connection watches without sending keys, mouse or clipboard. The desktop keeps the server's size and shrinks to fit the pane.
 
 ## Tunnels
 
@@ -81,7 +89,7 @@ Downloads go to your Downloads folder and never replace a file there: a second `
 
 **Import from Royal TS or .rdp**, under the gear, reads `.rdp` files and Royal TS documents (`.rtsz`, `.rtsx`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
 
-Passwords don't: both kinds of file encrypt them, and this app only keeps `op://` references. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. VNC, web and other kinds of connection are listed as left out.
+Passwords don't: both kinds of file encrypt them, and this app only keeps `op://` references. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Web, serial and other kinds of connection are listed as left out. VNC connections also keep their view only and clipboard settings.
 
 ## Panes and windows
 
@@ -91,7 +99,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 
 | Path | Purpose |
 |---|---|
-| `src/` | React UI: tree, tabs, editor, terminal and RDP canvas |
+| `src/` | React UI: tree, tabs, editor, terminal and desktop canvas |
 | `src/layout.ts`, `src/Workspace.tsx` | Panes, tab dragging and passing tabs between windows |
 | `src-tauri/src/windows.rs` | Extra windows and tabs on their way to them |
 | `src-tauri/src/model.rs` | Saved document, validation and credential inheritance |
@@ -99,8 +107,8 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/ssh_agent.rs` | Lists keys in the 1Password SSH agent and signs in with them |
-| `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |
-| `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the RDP clipboard. Each session runs on its own thread |
+| `src-tauri/src/trust.rs` | Remembered SSH host keys, and RDP and VNC certificates |
+| `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard. Each session runs on its own thread |
 
 Connections are saved in the system's app config folder (`%APPDATA%\app.gangwayremote.desktop` on Windows). The app used to be called Session Manager: on its first start it copies connections and trusted servers from that version's folder, and leaves the originals there. Set `GANGWAY_DATA_DIR` to use another folder, for example when testing.
 
@@ -112,4 +120,5 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 - RDP has no audio, drive sharing, RD Gateway or multi-monitor support yet.
 - The RDP clipboard carries plain text and images, not files or formatted text. Turn it off per connection for servers you don't trust: they can read whatever you copy while their desktop has the focus.
 - H.264 for RDP is decoded by Windows itself. On macOS and Linux, servers fall back to RemoteFX.
+- VNC doesn't do RealVNC's or UltraVNC's own sign-in, encryption without a certificate, or resizing the server's desktop to the window. Its clipboard carries only text in Western European characters; others arrive as question marks.
 - Telnet is unencrypted, and signs in through the terminal rather than with saved credentials.

@@ -15,12 +15,14 @@ test("reads addresses", () => {
   assert.deepEqual(short("CORP\\ana@srv"), ["rdp", "CORP\\ana", "srv", null]);
   assert.deepEqual(short("ana@corp.test@srv"), ["rdp", "ana@corp.test", "srv", null]);
   assert.deepEqual(short("SSH://box/"), ["ssh", "", "box", null]);
+  assert.deepEqual(short("mac:5900"), ["vnc", "", "mac", 5900]);
+  assert.deepEqual(short("vnc://mac"), ["vnc", "", "mac", null]);
   assert.deepEqual(short("fe80::1"), ["rdp", "", "fe80::1", null]);
   assert.deepEqual(short("[2001:db8::1]:23"), ["telnet", "", "2001:db8::1", 23]);
 });
 
 test("offers every protocol unless one is named", () => {
-  assert.deepEqual(parseAddress("srv", "telnet").kinds, ["telnet", "rdp", "ssh"]);
+  assert.deepEqual(parseAddress("srv", "telnet").kinds, ["telnet", "rdp", "ssh", "vnc"]);
   assert.deepEqual(parseAddress("telnet://srv").kinds, ["telnet"]);
 });
 

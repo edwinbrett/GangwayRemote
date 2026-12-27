@@ -3,7 +3,7 @@ import * as api from "./api";
 import { folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
 
-const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet" };
+const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC" };
 
 /** Every folder except the node itself and anything inside it. */
 function folderChoices(nodes: api.Node[], self: string) {
@@ -61,7 +61,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
       {!isFolder && (
         <fieldset className="segments">
           <legend>Type</legend>
-          {(["rdp", "ssh", "telnet"] as const).map((kind) => (
+          {(["rdp", "vnc", "ssh", "telnet"] as const).map((kind) => (
             <label key={kind}>
               <input type="radio" name="kind" checked={draft.kind === kind} onChange={() => set({ kind })} />
               {KIND_LABEL[kind]}
@@ -142,7 +142,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
             <>
               <div className="row">
                 <label className="grow">
-                  User name
+                  {draft.kind === "vnc" ? "User name, if it has any" : "User name"}
                   <input autoComplete="off" spellCheck={false} value={credential.username} onChange={(e) => setCredential({ username: e.target.value })} />
                 </label>
                 {showDomain && (
@@ -179,10 +179,16 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
           )}
         </>
       )}
-      {draft.kind === "rdp" && (
+      {api.isDesktop(draft.kind) && (
         <label className="check">
           <input type="checkbox" checked={draft.shareClipboard} onChange={(e) => set({ shareClipboard: e.target.checked })} />
           Share the clipboard with this computer
+        </label>
+      )}
+      {draft.kind === "vnc" && (
+        <label className="check">
+          <input type="checkbox" checked={draft.viewOnly} onChange={(e) => set({ viewOnly: e.target.checked })} />
+          View only, without sending keys, mouse or clipboard
         </label>
       )}
       {draft.kind === "ssh" && <Tunnels tunnels={draft.tunnels} onChange={(tunnels) => set({ tunnels })} />}

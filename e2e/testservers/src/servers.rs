@@ -3,7 +3,7 @@
 // pipe, whose keys let in other SSH users. SSH passes connections on to anywhere but port 1.
 //
 // Keys pressed in RDP: B repaints the whole desktop 60 times, C copies text on the server,
-// I copies an image. Whatever the client copies is fetched and printed.
+// I copies an image. Whatever the client copies is fetched and printed. See vnc.rs for VNC.
 use crate::rich::{self, Remote};
 use ironrdp::{connector::DesktopSize, server::*};
 use russh::{
@@ -331,6 +331,8 @@ pub async fn run() -> anyhow::Result<()> {
     std::fs::write(dir.join("c.pem"), ck.cert.pem())?;
     std::fs::write(dir.join("k.pem"), ck.signing_key.serialize_pem())?;
     let id = TlsIdentityCtx::init_from_paths(&dir.join("c.pem"), &dir.join("k.pem"))?;
+    tokio::spawn(crate::vnc::library());
+    tokio::spawn(crate::vnc::own(id.make_acceptor()?));
     let plain = serve(&id, 3391, None)?;
     let remote = Remote::default();
     let rich = serve(&id, 3390, Some(remote))?;

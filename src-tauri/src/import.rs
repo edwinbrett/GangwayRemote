@@ -87,6 +87,7 @@ fn node(kind: NodeKind, name: &str, parent_id: Option<String>) -> Node {
         credential: CredentialConfig::default(),
         notes: String::new(),
         share_clipboard: true,
+        view_only: false,
         auto_reconnect: true,
         jump: None,
         tunnels: Vec::new(),
@@ -348,6 +349,7 @@ fn royal(text: &str) -> Result<Import, String> {
                 "RoyalRDSConnection" => NodeKind::Rdp,
                 "RoyalSSHConnection" if yes(object, "IsTelnetConnection") => NodeKind::Telnet,
                 "RoyalSSHConnection" => NodeKind::Ssh,
+                "RoyalVNCConnection" => NodeKind::Vnc,
                 other => {
                     let short = other.strip_prefix("Royal").unwrap_or(other);
                     let short = short.strip_suffix("Connection").unwrap_or(short);
@@ -392,10 +394,13 @@ fn royal(text: &str) -> Result<Import, String> {
             let royal_default = Some(22).filter(|_| kind == NodeKind::Telnet);
             new.port = custom_port(kind, port_in_address.or(port).or(royal_default));
             new.credential = credential(object, inherited);
-            new.share_clipboard = !get(object, "RedirectClipboard").eq_ignore_ascii_case("false");
+            new.share_clipboard = !get(object, "RedirectClipboard").eq_ignore_ascii_case("false")
+                && !yes(object, "DisableClipboardTransfer");
+            new.view_only = kind == NodeKind::Vnc && yes(object, "ViewOnly");
             let uses_gateway = ["RDSGatewayName", "SecureGatewayName", "GatewayHostName"]
                 .iter()
-                .any(|key| !get(object, key).is_empty());
+                .any(|key| !get(object, key).is_empty())
+                || yes(object, "SSHTunnelEnabled");
             gateways += usize::from(uses_gateway);
             nodes.push(new);
         }
@@ -435,7 +440,7 @@ fn royal(text: &str) -> Result<Import, String> {
         ));
     }
     if nodes.iter().all(|n| n.kind == NodeKind::Folder) {
-        return Err("There are no RDP, SSH or Telnet connections in this document.".into());
+        return Err("There are no RDP, SSH, Telnet or VNC connections in this document.".into());
     }
     Ok(Import { nodes, notes })
 }
@@ -530,8 +535,14 @@ mod tests {
         let switch = find(import, "Switch");
         assert_eq!((switch.kind, switch.port), (NodeKind::Telnet, None));
         assert_eq!(user("Switch"), "shareduser");
-        assert_eq!(import.nodes.len(), 6);
-        assert!(import.notes[0].contains("1 VNC") && import.notes[0].contains("1 template"));
+        let vnc = find(import, "Vnc");
+        assert_eq!(
+            (vnc.kind, vnc.host.as_str(), vnc.port),
+            (NodeKind::Vnc, "v.example.test", None)
+        );
+        assert!(vnc.share_clipboard && !vnc.view_only);
+        assert_eq!(import.nodes.len(), 7);
+        assert!(import.notes[0].contains("1 template") && !import.notes[0].contains("VNC"));
     }
 
     #[test]
@@ -577,6 +588,8 @@ mod tests {
               <CredentialPassword>QUJDREVG</CredentialPassword></RoyalSSHConnection>
             <RoyalSSHConnection><ID>3</ID><ParentID>d</ParentID><Name>tel</Name><URI>y</URI>
               <IsTelnetConnection>True</IsTelnetConnection><CredentialMode>3</CredentialMode></RoyalSSHConnection>
+            <RoyalVNCConnection><ID>4</ID><ParentID>d</ParentID><Name>watch</Name><URI>z</URI><Port>5901</Port>
+              <ViewOnly>True</ViewOnly><DisableClipboardTransfer>True</DisableClipboardTransfer></RoyalVNCConnection>
             </RTSZDocument>";
         let import = read(xml.as_bytes()).unwrap();
         document(&import);
@@ -585,6 +598,9 @@ mod tests {
         assert_eq!(orphan.parent_id.as_ref(), Some(&import.nodes[0].id));
         assert_eq!(orphan.host, "fe80::1");
         assert_eq!(find(&import, "tel").port, Some(22));
+        let watch = find(&import, "watch");
+        assert_eq!((watch.kind, watch.port), (NodeKind::Vnc, Some(5901)));
+        assert!(watch.view_only && !watch.share_clipboard);
         let everything = serde_json::to_string(&import).unwrap();
         assert!(!everything.contains("QUJDREVG"));
         assert!(everything.contains("1 saved password was not imported"));

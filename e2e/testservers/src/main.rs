@@ -1,6 +1,7 @@
 mod agent;
 mod rich;
 mod servers;
+mod vnc;
 mod sftp;
 
 #[tokio::main]

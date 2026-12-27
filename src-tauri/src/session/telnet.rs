@@ -52,7 +52,7 @@ pub async fn run(
                 }
                 Some(SessionCommand::Ack(n)) => unacked = unacked.saturating_sub(n),
                 Some(SessionCommand::Attached) => unacked = 0,
-                Some(SessionCommand::Rdp(_) | SessionCommand::Retry) => {}
+                Some(SessionCommand::Desktop(_) | SessionCommand::Retry) => {}
                 None => return Ok(()),
             }
         }

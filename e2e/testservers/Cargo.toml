@@ -19,6 +19,8 @@ rand = "0.10"
 rcgen = "0.14.12"
 russh = "0.67.1"
 russh-sftp = "4.0.0"
+rustvncserver = "2.2.1"
+tokio-rustls = { version = "0.26.6", default-features = false }
 tokio = { version = "1.55.0", features = ["full"] }
 
 [profile.dev]

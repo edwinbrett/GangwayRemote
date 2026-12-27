@@ -1,8 +1,6 @@
 //! RDP through IronRDP. Pixels go to the UI as changed rectangles, one in flight at a time,
 //! so a slow window gets fewer, larger updates instead of a growing backlog.
 
-use std::sync::{Arc, Mutex};
-
 use ironrdp::{
     connector::{
         self, connection_activation::ConnectionActivationState, ClientConnector, ConnectionResult,
@@ -10,7 +8,7 @@ use ironrdp::{
     },
     displaycontrol::client::DisplayControlClient,
     dvc::DrdynvcClient,
-    graphics::{image_processing::PixelFormat, pointer::DecodedPointer},
+    graphics::image_processing::PixelFormat,
     input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations},
     pdu::{
         gcc::{ConnectionType, KeyboardType, RdpVersion},
@@ -28,22 +26,19 @@ use ironrdp_egfx::{
     decode::H264Decoder,
 };
 use ironrdp_tokio::{FramedWrite, TokioFramed};
-use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
 use super::{
     clipboard::Sharing,
+    picture::{self, add_dirty, encode_frame, Rect, MAX_IN_FLIGHT},
     retry::{caused_by_io, Failure, Retry},
     route::{Route, Wire},
-    RdpInput, Screen, SessionCommand, SessionIo,
+    tls, DesktopInput, Screen, SessionCommand, SessionIo,
 };
-use crate::{trust, Credentials};
+use crate::Credentials;
 
 type Stream = ironrdp_tls::TlsStream<Wire>;
-
-/// Frames sent to the UI and not yet drawn. The second is on its way while the first is drawn.
-const MAX_IN_FLIGHT: usize = 2;
 
 struct GraphicsHandler;
 impl GraphicsPipelineHandler for GraphicsHandler {}
@@ -211,34 +206,10 @@ async fn connect(
             other => other,
         })?;
 
-    // The callback can't wait for the user, so it notes the untrusted certificate and lets the
-    // handshake finish. Nothing secret is sent until the certificate has been checked below.
-    let untrusted: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
-    let seen = untrusted.clone();
-    let (tls, certificate) = ironrdp_tls::upgrade_with_certificate_validation_callback(
-        framed.into_inner_no_leftover(),
-        host,
-        Arc::new(move |der, _, _| {
-            *seen.lock().unwrap() = Some(der.to_vec());
-            true
-        }),
-    )
-    .await
-    .map_err(|e| Failure::lost(format!("A secure connection couldn't be set up: {e}")))?;
-    let untrusted = untrusted.lock().unwrap().take();
-    if let Some(der) = untrusted {
-        let digest = Sha256::digest(&der);
-        let hex: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
-        let fingerprint = format!("SHA256 {}", hex.join(":"));
-        if !trust::verify(io, "rdp", &server, &fingerprint).await? {
-            return Err("The server's certificate was not trusted.".into());
-        }
-    }
+    let (tls, public_key) =
+        tls::secure(framed.into_inner_no_leftover(), "rdp", &server, io).await?;
 
     io.status("Signing in…");
-    let public_key = ironrdp_tls::extract_tls_server_public_key(&certificate)
-        .ok_or("The server's certificate has no public key.")?
-        .to_owned();
     let upgraded = ironrdp_tokio::mark_as_upgraded(upgrade, &mut connector);
     let mut framed = TokioFramed::new(tls);
     let result = ironrdp_tokio::connect_finalize(
@@ -257,29 +228,6 @@ async fn connect(
     Ok((result, framed))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Rect {
-    left: u16,
-    top: u16,
-    right: u16,
-    bottom: u16,
-}
-
-impl Rect {
-    fn area(self) -> u32 {
-        u32::from(self.right - self.left + 1) * u32::from(self.bottom - self.top + 1)
-    }
-
-    fn union(self, other: Rect) -> Rect {
-        Rect {
-            left: self.left.min(other.left),
-            top: self.top.min(other.top),
-            right: self.right.max(other.right),
-            bottom: self.bottom.max(other.bottom),
-        }
-    }
-}
-
 impl From<InclusiveRectangle> for Rect {
     fn from(r: InclusiveRectangle) -> Self {
         Rect {
@@ -291,71 +239,9 @@ impl From<InclusiveRectangle> for Rect {
     }
 }
 
-/// Adds a changed area. Close ones are joined. Distant ones stay apart, so that a blinking
-/// cursor and a clock in the opposite corner don't resend everything in between.
-fn add_dirty(dirty: &mut Vec<Rect>, mut rect: Rect) {
-    while let Some(near) = dirty
-        .iter()
-        .position(|d| d.union(rect).area() <= (d.area() + rect.area()) / 4 * 5)
-    {
-        rect = rect.union(dirty.swap_remove(near));
-    }
-    dirty.push(rect);
-    if dirty.len() > 32 {
-        let all = dirty.drain(..).reduce(Rect::union);
-        dirty.extend(all);
-    }
-}
-
-/// Messages to the UI start with a little-endian u32 kind. The rest is little-endian u16 and RGBA.
-const FRAME: u32 = 0;
-const POINTER_IMAGE: u32 = 1;
-const POINTER_HIDDEN: u32 = 2;
-const POINTER_DEFAULT: u32 = 3;
-
-/// Desktop `width, height`, then for each rectangle `x, y, width, height` and its rows.
-fn encode_frame(data: &[u8], desktop: (u16, u16), stride: usize, rects: &[Rect]) -> Vec<u8> {
-    let pixels: usize = rects.iter().map(|r| r.area() as usize).sum();
-    let mut out = Vec::with_capacity(8 + rects.len() * 8 + pixels * 4);
-    out.extend(FRAME.to_le_bytes());
-    out.extend(desktop.0.to_le_bytes());
-    out.extend(desktop.1.to_le_bytes());
-    for rect in rects {
-        let (width, height) = (rect.right - rect.left + 1, rect.bottom - rect.top + 1);
-        for value in [rect.left, rect.top, width, height] {
-            out.extend(value.to_le_bytes());
-        }
-        let first = out.len();
-        for y in rect.top..=rect.bottom {
-            let start = usize::from(y) * stride + usize::from(rect.left) * 4;
-            out.extend_from_slice(&data[start..start + usize::from(width) * 4]);
-        }
-        // The desktop is opaque, but some codecs leave this byte unset.
-        for pixel in out[first..].chunks_exact_mut(4) {
-            pixel[3] = 255;
-        }
-    }
-    out
-}
-
-/// `width, height, hotspot x, hotspot y`, then the rows.
-fn encode_pointer(pointer: &DecodedPointer) -> Vec<u8> {
-    let mut out = POINTER_IMAGE.to_le_bytes().to_vec();
-    for value in [
-        pointer.width,
-        pointer.height,
-        pointer.hotspot_x,
-        pointer.hotspot_y,
-    ] {
-        out.extend(value.to_le_bytes());
-    }
-    out.extend_from_slice(&pointer.bitmap_data);
-    out
-}
-
-fn operations(input: RdpInput) -> Vec<Operation> {
+fn operations(input: DesktopInput) -> Vec<Operation> {
     match input {
-        RdpInput::Key { scancode, down } => {
+        DesktopInput::Key { scancode, down } => {
             let key = Scancode::from_u16(scancode);
             vec![if down {
                 Operation::KeyPressed(key)
@@ -363,8 +249,8 @@ fn operations(input: RdpInput) -> Vec<Operation> {
                 Operation::KeyReleased(key)
             }]
         }
-        RdpInput::MouseMove { x, y } => vec![Operation::MouseMove(MousePosition { x, y })],
-        RdpInput::MouseButton { button, down, x, y } => {
+        DesktopInput::MouseMove { x, y } => vec![Operation::MouseMove(MousePosition { x, y })],
+        DesktopInput::MouseButton { button, down, x, y } => {
             let mut operations = vec![Operation::MouseMove(MousePosition { x, y })];
             if let Some(button) = MouseButton::from_web_button(button) {
                 operations.push(if down {
@@ -375,14 +261,14 @@ fn operations(input: RdpInput) -> Vec<Operation> {
             }
             operations
         }
-        RdpInput::Wheel { vertical, units } => {
+        DesktopInput::Wheel { vertical, units } => {
             vec![Operation::WheelRotations(WheelRotations {
                 is_vertical: vertical,
                 rotation_units: units,
             })]
         }
-        // Handled in `run`.
-        RdpInput::ReleaseAll | RdpInput::Focus => Vec::new(),
+        // The first two are handled in `run`. RDP takes scancodes, not symbols.
+        DesktopInput::ReleaseAll | DesktopInput::Focus | DesktopInput::Symbol { .. } => Vec::new(),
     }
 }
 
@@ -425,7 +311,7 @@ pub async fn run(
     let mut dirty: Vec<Rect> = Vec::new();
     let mut in_flight = 0usize;
     // The last pointer sent, for the next window to show this session.
-    let mut pointer: Vec<u8> = POINTER_DEFAULT.to_le_bytes().into();
+    let mut pointer = picture::default_pointer();
     let mut current_scale = scale;
     let mut redraw = (
         connection.refresh_rect_support,
@@ -444,7 +330,7 @@ pub async fn run(
                     .map_err(fail)?
             }
             command = commands.recv() => match command {
-                Some(SessionCommand::Rdp(RdpInput::Focus)) => {
+                Some(SessionCommand::Desktop(DesktopInput::Focus)) => {
                     let messages = clipboard.as_mut().and_then(|clipboard| {
                         clipboard.focused(stage.get_svc_processor_mut::<CliprdrClient>()?)
                     });
@@ -455,9 +341,9 @@ pub async fn run(
                         None => Vec::new(),
                     }
                 }
-                Some(SessionCommand::Rdp(input)) => {
+                Some(SessionCommand::Desktop(input)) => {
                     let events = match input {
-                        RdpInput::ReleaseAll => keys.release_all(),
+                        DesktopInput::ReleaseAll => keys.release_all(),
                         input => keys.apply(operations(input)),
                     };
                     stage.process_fastpath_input(&mut image, &events).map_err(fail)?
@@ -473,12 +359,7 @@ pub async fn run(
                 }
                 Some(SessionCommand::Attached) => {
                     in_flight = 0;
-                    dirty = vec![Rect {
-                        left: 0,
-                        top: 0,
-                        right: image.width() - 1,
-                        bottom: image.height() - 1,
-                    }];
+                    dirty = vec![Rect::whole((image.width(), image.height()))];
                     io.data(pointer.clone())?;
                     Vec::new()
                 }
@@ -540,15 +421,19 @@ pub async fn run(
                     add_dirty(&mut dirty, region.into());
                 }
                 ActiveStageOutput::PointerBitmap(image) => {
-                    pointer = encode_pointer(&image);
+                    pointer = picture::encode_pointer(
+                        (image.width, image.height),
+                        (image.hotspot_x, image.hotspot_y),
+                        &image.bitmap_data,
+                    );
                     io.data(pointer.clone())?;
                 }
                 ActiveStageOutput::PointerHidden => {
-                    pointer = POINTER_HIDDEN.to_le_bytes().into();
+                    pointer = picture::hidden_pointer();
                     io.data(pointer.clone())?;
                 }
                 ActiveStageOutput::PointerDefault => {
-                    pointer = POINTER_DEFAULT.to_le_bytes().into();
+                    pointer = picture::default_pointer();
                     io.data(pointer.clone())?;
                 }
                 ActiveStageOutput::DeactivateAll => {
@@ -639,36 +524,6 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rect(left: u16, top: u16, right: u16, bottom: u16) -> Rect {
-        Rect {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
-
-    #[test]
-    fn frame_holds_only_the_changed_rectangles() {
-        // 3x2 image where each pixel's bytes equal its index.
-        let data: Vec<u8> = (0..6u8).flat_map(|p| [p; 4]).collect();
-        let frame = encode_frame(&data, (3, 2), 12, &[rect(1, 0, 2, 0), rect(0, 1, 0, 1)]);
-        assert_eq!(&frame[..8], [0, 0, 0, 0, 3, 0, 2, 0]);
-        assert_eq!(&frame[8..16], [1, 0, 0, 0, 2, 0, 1, 0]);
-        assert_eq!(&frame[16..24], [1, 1, 1, 255, 2, 2, 2, 255]);
-        assert_eq!(&frame[24..], [0, 0, 1, 0, 1, 0, 1, 0, 3, 3, 3, 255]);
-    }
-
-    #[test]
-    fn joins_close_changes_and_keeps_distant_ones_apart() {
-        let mut dirty = Vec::new();
-        add_dirty(&mut dirty, rect(0, 0, 63, 63));
-        add_dirty(&mut dirty, rect(64, 0, 127, 63));
-        assert_eq!(dirty, [rect(0, 0, 127, 63)]);
-        add_dirty(&mut dirty, rect(1800, 1000, 1810, 1010));
-        assert_eq!(dirty.len(), 2);
-    }
 
     #[test]
     fn sizes_are_even_and_in_range() {

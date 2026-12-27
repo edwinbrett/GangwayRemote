@@ -1,4 +1,4 @@
-//! Remembers SSH host keys and RDP certificates the user has accepted.
+//! Remembers SSH host keys, and RDP and VNC certificates, that the user has accepted.
 
 use std::{collections::BTreeMap, sync::Mutex};
 

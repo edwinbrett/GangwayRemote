@@ -14,6 +14,7 @@ pub enum NodeKind {
     Rdp,
     Ssh,
     Telnet,
+    Vnc,
 }
 
 impl NodeKind {
@@ -23,6 +24,7 @@ impl NodeKind {
             NodeKind::Rdp => 3389,
             NodeKind::Ssh => 22,
             NodeKind::Telnet => 23,
+            NodeKind::Vnc => 5900,
         }
     }
 }
@@ -74,9 +76,12 @@ pub struct Node {
     pub credential: CredentialConfig,
     #[serde(default)]
     pub notes: String,
-    /// RDP only.
+    /// RDP and VNC.
     #[serde(default = "yes")]
     pub share_clipboard: bool,
+    /// VNC only: watch without touching.
+    #[serde(default)]
+    pub view_only: bool,
     /// Connect again by itself after the connection drops.
     #[serde(default = "yes")]
     pub auto_reconnect: bool,
@@ -295,6 +300,7 @@ mod tests {
             credential: CredentialConfig::default(),
             notes: String::new(),
             share_clipboard: true,
+            view_only: false,
             auto_reconnect: true,
             jump: None,
             tunnels: Vec::new(),

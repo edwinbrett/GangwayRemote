@@ -13,7 +13,7 @@ use model::{is_op_ref, CredentialConfig, CredentialMode, Document, Node, NodeKin
 use session::{
     retry,
     route::{Hop, Route},
-    Answer, Link, RdpInput, Running, Screen, Sent, SessionCommand, SessionEvent, SessionIo,
+    Answer, DesktopInput, Link, Running, Screen, Sent, SessionCommand, SessionEvent, SessionIo,
     Sessions,
 };
 use store::Store;
@@ -110,6 +110,8 @@ async fn agent_keys() -> Result<Vec<ssh_agent::KeyInfo>, String> {
 async fn resolve_credentials(
     config: CredentialConfig,
     name: String,
+    // Ask for a user name if there is none.
+    named: bool,
     io: &SessionIo,
 ) -> Result<Credentials, String> {
     if config.mode == CredentialMode::OnePassword {
@@ -136,7 +138,7 @@ async fn resolve_credentials(
             .map_err(|e| format!("The private key {} can't be read: {e}", config.private_key))?;
         Some(Zeroizing::new(text))
     };
-    if username.is_empty() {
+    if named && username.is_empty() {
         username = io
             .ask_text(&format!("Sign in: {name}"), "User name", false)
             .await
@@ -180,7 +182,7 @@ async fn run_session(
     for (jump, credential) in jumps {
         let name = format!("{} (jump host)", jump.name);
         route.hops.push(Hop {
-            credentials: resolve_credentials(credential, name, io).await?,
+            credentials: resolve_credentials(credential, name, true, io).await?,
             host: jump.host.trim().into(),
             port: jump.effective_port(),
             name: jump.name,
@@ -189,13 +191,15 @@ async fn run_session(
     let mut credentials = match node.kind {
         NodeKind::Folder => return Err("Folders can't be opened.".into()),
         NodeKind::Telnet => None,
-        NodeKind::Ssh | NodeKind::Rdp => {
+        NodeKind::Ssh | NodeKind::Rdp | NodeKind::Vnc => {
             let name = if node.name.is_empty() {
                 &node.host
             } else {
                 &node.name
             };
-            Some(resolve_credentials(credential, name.clone(), io).await?)
+            // Most VNC servers have a password and no users.
+            let named = node.kind != NodeKind::Vnc;
+            Some(resolve_credentials(credential, name.clone(), named, io).await?)
         }
     };
     let mut policy = retry::Policy::default();
@@ -205,6 +209,13 @@ async fn run_session(
             Some(credentials) if node.kind == NodeKind::Ssh => {
                 let tunnels = &node.tunnels;
                 session::ssh::run(&mut route, tunnels, credentials, &mut screen, io, commands).await
+            }
+            Some(credentials) if node.kind == NodeKind::Vnc => {
+                let options = session::vnc::Options {
+                    share_clipboard: node.share_clipboard,
+                    view_only: node.view_only,
+                };
+                session::vnc::run(&mut route, credentials, options, io, commands).await
             }
             Some(credentials) => {
                 let share = node.share_clipboard;
@@ -221,7 +232,7 @@ async fn run_session(
         let Some(delay) = delay else {
             return Err(failure.message);
         };
-        if connected.is_some() && node.kind != NodeKind::Rdp {
+        if connected.is_some() && matches!(node.kind, NodeKind::Ssh | NodeKind::Telnet) {
             io.data(RESET_TERMINAL.into())?;
         }
         io.event(SessionEvent::Waiting {
@@ -335,8 +346,8 @@ fn session_ack(id: String, bytes: usize, sessions: State<Sessions>) {
 }
 
 #[tauri::command]
-fn session_rdp_input(id: String, input: RdpInput, sessions: State<Sessions>) {
-    sessions.send(&id, SessionCommand::Rdp(input));
+fn session_desktop_input(id: String, input: DesktopInput, sessions: State<Sessions>) {
+    sessions.send(&id, SessionCommand::Desktop(input));
 }
 
 #[tauri::command]
@@ -411,7 +422,7 @@ pub fn run() {
             session_resize,
             session_retry,
             session_ack,
-            session_rdp_input,
+            session_desktop_input,
             hold_session,
             attach_session,
             close_session,

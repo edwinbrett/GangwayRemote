@@ -9,6 +9,7 @@ export const JUMP_NODES = [
   node("web", "Web", "ssh", 2222),
   node("jumptel", "Switch", "telnet", 2323),
   node("jumprdp", "Office PC", "rdp", 3391),
+  node("jumpvnc", "Kiosk", "vnc", 5900),
   node("deep", "Behind web", "telnet", 2323, { jump: "web" }),
   node("banned", "Not allowed", "telnet", 1),
   node("nobody", "Nothing there", "telnet", 9),
@@ -53,6 +54,14 @@ export async function testJump({ check, until, js, text, press, button, dialog, 
   await until("picture", goodPicture);
   await until("desktop to fit", async () => { const b = await desktopBox(); return Math.abs(b.cw - b.pw * (await js("devicePixelRatio"))) < 2 && (await goodPicture()); });
   check("Jump: RDP", true);
+  await closeTab();
+  from = length();
+  await openNode("jumpvnc");
+  await until("password for Kiosk", async () => (await dialog()).includes("Sign in: Kiosk") && (await dialog()).includes("VNC password"));
+  await text("pass");
+  await press("Enter", "Enter", 13);
+  await until("picture", goodPicture);
+  check("Jump: VNC", forwards(from) === "127.0.0.1:5900");
   await closeTab();
 
   from = length();
