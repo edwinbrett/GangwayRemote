@@ -16,6 +16,40 @@ pub const MAIN: &str = "main";
 #[derive(Default)]
 pub struct Handoffs(Mutex<HashMap<String, Vec<Value>>>);
 
+/// Tauri gives windows the largest icon, which Windows then shrinks. The .ico has simpler drawings
+/// for small sizes, so take the ones that fit the title bar and taskbar.
+#[cfg(windows)]
+pub fn use_sharp_icons(window: &WebviewWindow) {
+    use windows_sys::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+            WindowsAndMessaging::{
+                LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, SM_CXICON, SM_CXSMICON,
+                WM_SETICON,
+            },
+        },
+    };
+    // Where tauri-build puts the app's icon.
+    const RESOURCE: *const u16 = 32512 as *const u16;
+    let Ok(window) = window.hwnd() else { return };
+    let window = window.0;
+    for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        // SAFETY: the window is alive, and the icon is kept for as long as the app runs.
+        unsafe {
+            let size = GetSystemMetricsForDpi(metric, GetDpiForWindow(window));
+            let module = GetModuleHandleW(std::ptr::null());
+            let icon = LoadImageW(module, RESOURCE, IMAGE_ICON, size, size, 0);
+            if !icon.is_null() {
+                SendMessageW(window, WM_SETICON, kind as usize, icon as isize);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn use_sharp_icons(_: &WebviewWindow) {}
+
 fn open_window(app: &AppHandle, label: &str, at_cursor: bool) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title("Gangway Remote")
@@ -30,6 +64,7 @@ fn open_window(app: &AppHandle, label: &str, at_cursor: bool) -> tauri::Result<(
             let _ = window.set_position(position);
         }
     }
+    use_sharp_icons(&window);
     window.show()?;
     window.set_focus()
 }

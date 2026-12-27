@@ -1,4 +1,7 @@
-# Gangway Remote
+<picture>
+  <source srcset="src/assets/logo-on-dark.svg" media="(prefers-color-scheme: dark)">
+  <img src="src/assets/logo-on-light.svg" alt="Gangway Remote" width="420">
+</picture>
 
 A desktop app for RDP, SSH and Telnet sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
 
@@ -67,6 +70,8 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/session/` | One module per protocol, plus reconnecting, files over SFTP and the RDP clipboard. Each session runs on its own thread |
 
 Connections are saved in the system's app config folder (`%APPDATA%\app.gangwayremote.desktop` on Windows). The app used to be called Session Manager: on its first start it copies connections and trusted servers from that version's folder, and leaves the originals there. Set `GANGWAY_DATA_DIR` to use another folder, for example when testing.
+
+The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler ones for small sizes. `icon.ico` came with the logo, and has the detailed one from 48 pixels up and the simpler ones below, so don't replace it with the output of `tauri icon`, which only shrinks one.
 
 ## Limits
 

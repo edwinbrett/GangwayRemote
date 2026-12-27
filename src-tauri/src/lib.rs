@@ -325,6 +325,9 @@ pub fn run() {
                 }
             };
             app.manage(Store::new(dir)?);
+            if let Some(window) = app.get_webview_window(windows::MAIN) {
+                windows::use_sharp_icons(&window);
+            }
             app.manage(CurrentDocument(Mutex::default()));
             app.manage(Sessions::default());
             app.manage(windows::Handoffs::default());

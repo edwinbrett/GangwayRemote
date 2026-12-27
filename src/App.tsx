@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
+import logoOnDark from "./assets/logo-on-dark.svg";
+import logoOnLight from "./assets/logo-on-light.svg";
 import { Editor } from "./Editor";
 import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
 import { Menu } from "./Menu";
@@ -243,6 +245,10 @@ export function App() {
           canSave={(node) => !!node.quick && !nodes.some((n) => n.id === node.id)}
           onSave={({ quick, ...node }) => setEditing({ node, isNew: true })}
         >
+          <picture>
+            <source srcSet={logoOnDark} media="(prefers-color-scheme: dark)" />
+            <img className="logo" src={logoOnLight} alt="Gangway Remote" />
+          </picture>
           <p>{nodes.length ? "Double-click a connection to open it." : "Add your first server to get started."}</p>
           {nodes.length === 0 && (
             <button className="primary" onClick={() => create("ssh")}>
