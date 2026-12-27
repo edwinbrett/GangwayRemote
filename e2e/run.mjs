@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepare, testFiles } from "./files.mjs";
+import { TASKS, testTasks } from "./tasks.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -29,7 +30,8 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   node("declined", "Declined key", "ssh", 2222, { ...cred("prompt", "declined"), sshAgent: true }),
   node("seventh", "Seventh key", "ssh", 2222, { ...cred("prompt", "last"), sshAgent: true }),
   node("gone", "Missing key", "ssh", 2222, { ...cred("prompt", "agent"), sshAgent: true, agentKey: "SHA256:gone", agentKeyName: "Lost key" }),
-] }));
+  node("droptask", "Unsteady with a task", "ssh", 2422, cred("inherit"), "keys"),
+], tasks: TASKS }));
 
 const places = prepare(out);
 
@@ -584,7 +586,7 @@ try {
     const gear = await centre(".toolbar button");
     await click(...gear);
     await until("gear menu", items);
-    check("Menus: the gear holds new connection, new folder and import", (await items()) === "New connection,New folder,Import from Royal TS or .rdp");
+    check("Menus: the gear holds new connection, new folder, import and tasks", (await items()) === "New connection,New folder,Import from Royal TS or .rdp,Tasks");
     await shot("14-gear");
     await click(...gear);
     await until("menu to close", async () => (await items()) === "");
@@ -716,6 +718,15 @@ try {
     await until("cancelled", async () => (await notice()).includes("Cancelled"));
     await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
   });
+
+  await step("tasks", () =>
+    testTasks({
+      check, until, sleep, js, cdp, text, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, mainWindow,
+      use: (socket) => (ws = socket),
+      logged: (from) => log.slice(from),
+      documentFile: path.join(dataDir, "connections.json"),
+      onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+    }));
 
   await step("files", () =>
     testFiles({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, places, mainWindow, use: (socket) => (ws = socket) }));

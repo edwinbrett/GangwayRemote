@@ -7,6 +7,8 @@ import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { looksLikeAddress, parseAddress, type QuickKind } from "./quick";
+import { hasTerminal, tasksFor } from "./tasks";
+import { TasksDialog } from "./TasksDialog";
 import { Workspace, type WorkspaceHandle } from "./Workspace";
 
 const byName = (a: api.Node, b: api.Node) =>
@@ -23,6 +25,8 @@ export function App() {
   const [importing, setImporting] = useState<ReadFile[] | null>(null);
   /** `node` is null for the gear's menu. */
   const [menu, setMenu] = useState<{ node: api.Node | null; x: number; y: number } | null>(null);
+  const [taskMenu, setTaskMenu] = useState<{ node: api.Node; x: number; y: number } | null>(null);
+  const [managing, setManaging] = useState(false);
   const gear = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const workspace = useRef<WorkspaceHandle>(null);
@@ -33,6 +37,7 @@ export function App() {
   }, []);
 
   const nodes = document?.nodes ?? [];
+  const tasks = document?.tasks ?? [];
   const selectedNode = nodes.find((n) => n.id === selected);
 
   const rows = useMemo(() => {
@@ -65,8 +70,8 @@ export function App() {
     workspace.current!.open({ ...node, name: username ? `${username}@${host}` : host, host, port, credential: { ...node.credential, mode: "prompt", username }, quick: true });
   };
 
-  const commit = async (next: api.Node[]) => {
-    const updated = { version: document!.version, nodes: next };
+  const commit = async (next: api.Node[], nextTasks = tasks) => {
+    const updated = { version: document!.version, nodes: next, tasks: nextTasks };
     await api.saveDocument(updated);
     setDocument(updated);
   };
@@ -90,6 +95,8 @@ export function App() {
 
   const descendants = (id: string): string[] =>
     nodes.filter((n) => n.parentId === id).flatMap((n) => [n.id, ...descendants(n.id)]);
+
+  const lostTasks = deleting ? tasks.filter((t) => t.scope && [deleting.id, ...descendants(deleting.id)].includes(t.scope)) : [];
 
   const folderPath = (node: api.Node): string => {
     const parent = nodes.find((n) => n.id === node.parentId);
@@ -243,6 +250,7 @@ export function App() {
         <Workspace
           ref={workspace}
           canSave={(node) => !!node.quick && !nodes.some((n) => n.id === node.id)}
+          onTasks={() => setManaging(true)}
           onSave={({ quick, ...node }) => setEditing({ node, isNew: true })}
         >
           <picture>
@@ -262,6 +270,12 @@ export function App() {
           {menu.node && menu.node.kind !== "folder" && (
             <button role="menuitem" onClick={() => open(menu.node!)}>
               Connect
+            </button>
+          )}
+          {/* Not for Telnet, where it would be typed at the login prompt. */}
+          {menu.node?.kind === "ssh" && tasksFor(tasks, nodes, menu.node).length > 0 && (
+            <button role="menuitem" onClick={() => setTaskMenu({ node: menu.node!, x: menu.x, y: menu.y })}>
+              Connect and run task…
             </button>
           )}
           {(!menu.node || menu.node.kind === "folder") && (
@@ -284,11 +298,36 @@ export function App() {
               </button>
             </>
           ) : (
-            <button role="menuitem" onClick={() => picker.current!.click()}>
-              Import from Royal TS or .rdp
-            </button>
+            <>
+              <button role="menuitem" onClick={() => picker.current!.click()}>
+                Import from Royal TS or .rdp
+              </button>
+              <button role="menuitem" onClick={() => setManaging(true)}>
+                Tasks
+              </button>
+            </>
           )}
         </Menu>
+      )}
+      {taskMenu && (
+        <Menu x={taskMenu.x} y={taskMenu.y} onClose={() => setTaskMenu(null)}>
+          {tasksFor(tasks, nodes, taskMenu.node).map((task) => (
+            <button key={task.id} role="menuitem" title={task.command} onClick={() => workspace.current!.openAndRun(taskMenu.node, task)}>
+              {task.name}
+            </button>
+          ))}
+        </Menu>
+      )}
+      {managing && (
+        <TasksDialog
+          tasks={tasks}
+          places={nodes
+            .filter((n) => n.kind === "folder" || hasTerminal(n.kind))
+            .map((n) => ({ id: n.id, path: folderPath(n), folder: n.kind === "folder" }))
+            .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))}
+          onSave={(next) => commit(nodes, next)}
+          onClose={() => setManaging(false)}
+        />
       )}
       {editing && (
         <Editor
@@ -326,7 +365,10 @@ export function App() {
             const gone = new Set([deleting.id, ...descendants(deleting.id)]);
             setDeleting(null);
             try {
-              await commit(nodes.filter((n) => !gone.has(n.id)));
+              await commit(
+                nodes.filter((n) => !gone.has(n.id)),
+                tasks.filter((t) => !t.scope || !gone.has(t.scope)),
+              );
               setSelected(null);
             } catch (e) {
               setError(String(e));
@@ -334,6 +376,7 @@ export function App() {
           }}
         >
           {descendants(deleting.id).length > 0 && <p>This also deletes the {descendants(deleting.id).length} items inside it.</p>}
+          {lostTasks.length > 0 && <p>Tasks that are only for it go too: {lostTasks.map((t) => t.name).join(", ")}.</p>}
           <footer>
             <button type="button" autoFocus onClick={() => setDeleting(null)}>
               Cancel

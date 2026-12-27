@@ -15,7 +15,7 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # installers in src-tauri/target/release/bundle
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs` for the pane layout and typed addresses.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs` for the pane layout, typed addresses and tasks.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and stand-ins for `op` and the 1Password SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
@@ -44,6 +44,12 @@ Type an address in the search box to connect without saving: `server`, `user@ser
 ## Reconnecting
 
 When a working connection drops, the tab counts down and connects again by itself, for about a quarter of an hour. The password you typed is kept in memory for this until the session ends. It doesn't retry after a refused sign-in or a normal sign-out, and signing in is tried at most three times so that an account isn't locked. Turn it off per connection in the editor.
+
+## Tasks
+
+A task is one or more saved commands. Add them under **Tasks** in the gear menu, and offer each one on every SSH and Telnet connection, on everything in a folder, or on a single connection. Run them from **Tasks** at the right of a session's tab strip or from the tab's menu. Right-clicking an SSH connection in the list can connect and run one as soon as the shell is ready.
+
+The commands are typed into the terminal, followed by Enter, so whatever is in the foreground there gets them, after anything already typed on the line. A reconnect doesn't run them again. They are saved as plain text, so leave passwords out.
 
 ## Files
 

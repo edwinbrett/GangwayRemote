@@ -12,12 +12,20 @@ export interface Handle {
   focus: () => void;
   /** Lets go of the session without ending it, so that another window can take it. */
   release: () => Promise<api.Resume>;
+  /** Types commands into the terminal, if it is connected. */
+  run: (command: string) => void;
 }
+
+/** A new session gets a command once its output has been quiet this long, or after the limit. */
+const QUIET = 300;
+const QUIET_LIMIT = 5000;
 
 interface Props {
   node: api.Node;
   /** Continues a session from another window instead of starting one. */
   resume?: api.Resume;
+  /** To run once, as soon as the session is ready. */
+  command?: string;
   /** On screen: the front tab of its pane. */
   visible: boolean;
   /** In the pane being used. Only this one takes the keyboard and shows dialogs. */
@@ -33,9 +41,11 @@ interface Props {
 /** One tab. Reconnecting remounts the inner view with a new session id. */
 export function SessionView({ style, ...props }: Props) {
   const [attempt, setAttempt] = useState(0);
+  // Outlives an attempt, so that a failed sign-in doesn't lose it and a reconnect doesn't repeat it.
+  const pending = useRef(props.resume ? props.resume.command : props.command);
   return (
     <div className="session" hidden={!props.visible} data-files={props.files.open} style={style} onPointerDownCapture={props.onFocus}>
-      <Attempt key={attempt} {...props} resume={attempt ? undefined : props.resume} onRetry={() => setAttempt((n) => n + 1)} />
+      <Attempt key={attempt} {...props} pending={pending} resume={attempt ? undefined : props.resume} onRetry={() => setAttempt((n) => n + 1)} />
     </div>
   );
 }
@@ -46,7 +56,7 @@ const STARTING: api.Status = { state: "connecting", message: "Connecting…", er
 const ended = (transfers: api.Transfer[]) =>
   transfers.map((t) => (api.underWay(t) ? { ...t, state: "failed" as const, error: "The connection ended." } : t));
 
-function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFocus, onHandle, onRetry }: Omit<Props, "style"> & { onRetry: () => void }) {
+function Attempt({ node, resume, pending, visible, focused, files, onFiles, onState, onFocus, onHandle, onRetry }: Omit<Props, "style" | "command"> & { pending: React.RefObject<string | undefined>; onRetry: () => void }) {
   const [status, setStatus] = useState(resume?.status ?? STARTING);
   // The same, but never behind, for handing over.
   const latest = useRef(status);
@@ -64,11 +74,29 @@ function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFo
     const got = { events: 0, data: 0 };
     let disposed = false;
     let released = false;
+    let leaving = false;
+    let heard = 0;
+    let settling = 0;
     update({ state: latest.current.state });
 
     const view = (node.kind === "rdp" ? startDesktop : startTerminal)(surface.current!, id);
     focus.current = view.focus;
     view.enable(latest.current.state === "connected");
+
+    /** Runs what is pending once the shell looks ready for it. */
+    const runPending = () => {
+      window.clearInterval(settling);
+      if (!pending.current) return;
+      const since = (heard = Date.now());
+      settling = window.setInterval(() => {
+        if (Date.now() - heard < QUIET && Date.now() - since < QUIET_LIMIT) return;
+        window.clearInterval(settling);
+        const command = pending.current;
+        if (!command || leaving || latest.current.state !== "connected") return;
+        pending.current = undefined;
+        view.run(command);
+      }, 50);
+    };
 
     const onEvent = (event: api.SessionEvent) => {
       got.events++;
@@ -78,7 +106,8 @@ function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFo
           return update({ message: event.message, waiting: null });
         case "connected":
           view.enable(true);
-          return update({ state: "connected", waiting: null });
+          update({ state: "connected", waiting: null });
+          return runPending();
         case "waiting":
           view.enable(false);
           return update({ state: "connecting", prompts: [], transfers: ended(latest.current.transfers), waiting: { error: event.error, until: Date.now() + event.seconds * 1000 } });
@@ -97,6 +126,7 @@ function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFo
     };
     const onData = (data: Uint8Array) => {
       got.data++;
+      heard = Date.now();
       if (!disposed) view.data(data);
     };
     const start = async () => {
@@ -111,6 +141,7 @@ function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFo
       // This window is probably another size.
       const { width, height, scale } = view.size();
       await api.sessionResize(id, width, height, scale);
+      if (latest.current.state === "connected") runPending();
     };
     const started = start().catch((e) => {
       update({ state: "closed", error: String(e), waiting: null, prompts: [] });
@@ -118,7 +149,11 @@ function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFo
 
     onHandle({
       focus: view.focus,
+      run: (command) => {
+        if (latest.current.state === "connected" && !leaving) view.run(command);
+      },
       release: async () => {
+        leaving = true;
         await started;
         const sent = latest.current.state === "closed" ? null : await api.holdSession(id);
         // Output already on its way has to land before the contents are copied.
@@ -126,11 +161,12 @@ function Attempt({ node, resume, visible, focused, files, onFiles, onState, onFo
         for (const end = Date.now() + 3000; !arrived() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 5));
         const screen = await view.contents();
         released = true;
-        return { sessionId: id, status: latest.current, screen };
+        return { sessionId: id, status: latest.current, screen, command: pending.current };
       },
     });
     return () => {
       disposed = true;
+      window.clearInterval(settling);
       onHandle(null);
       if (!released) api.closeSession(id);
       view.dispose();
@@ -219,6 +255,8 @@ interface View {
   size: () => { width: number; height: number; scale: number };
   data: (data: Uint8Array) => void;
   focus: () => void;
+  /** Types commands and presses Enter. */
+  run: (command: string) => void;
   /** Off while there is no connection, so that nothing typed reaches the next one. */
   enable: (on: boolean) => void;
   contents: () => Promise<api.Resume["screen"]>;
@@ -270,6 +308,12 @@ function startTerminal(element: HTMLElement, id: string): View {
     size: () => ({ width: terminal.cols, height: terminal.rows, scale: 100 }),
     data: (data) => terminal.write(data, () => api.sessionAck(id, data.length)),
     focus: () => terminal.focus(),
+    run: (command) => {
+      // As a paste, so that a shell that supports it takes several lines as one, and a password
+      // prompt from the first can't swallow the rest.
+      terminal.paste(command.trimEnd());
+      api.sessionInput(id, "\r");
+    },
     enable: (on) => void (terminal.options.disableStdin = !on),
     contents: async () => {
       // Wait for everything already handed to the terminal.
@@ -435,6 +479,7 @@ function startDesktop(element: HTMLElement, id: string): View {
       }
     },
     focus: () => canvas.focus(),
+    run: () => {},
     enable: (on) => {
       enabled = on;
       // It may have had the focus all along, and the session has to know.

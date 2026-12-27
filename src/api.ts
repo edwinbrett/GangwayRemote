@@ -31,9 +31,20 @@ export interface Node {
   quick?: true;
 }
 
+/** Saved commands, typed into a terminal when run. */
+export interface Task {
+  id: string;
+  name: string;
+  command: string;
+  /** The folder or connection it is for, or null for every terminal connection. */
+  scope: string | null;
+  confirm: boolean;
+}
+
 export interface Document {
   version: number;
   nodes: Node[];
+  tasks: Task[];
 }
 
 export type Prompt =
@@ -103,6 +114,9 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
 export const loadDocument = () => invoke<Document>("load_document");
 export const saveDocument = (document: Document) => invoke<void>("save_document", { document });
 
+/** What is saved now, for windows that don't hold it themselves. */
+export const currentDocument = () => invoke<Document>("current_document");
+
 /** Connections found in an .rdp file or Royal TS document. Nothing is saved yet. */
 export const readImport = (contents: ArrayBuffer) => invoke<{ nodes: Node[]; notes: string[] }>("read_import", contents);
 
@@ -137,6 +151,8 @@ export interface Resume {
   status: Status;
   /** A terminal's contents. Desktops are sent again by the session. */
   screen: { cols: number; rows: number; text: string } | null;
+  /** Still to be run once the session is ready. */
+  command?: string;
 }
 export interface Status {
   state: "connecting" | "connected" | "closed";

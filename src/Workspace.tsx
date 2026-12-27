@@ -5,6 +5,7 @@ import * as layouts from "./layout";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { SessionView, type Handle } from "./SessionView";
+import { hasTerminal, tasksFor } from "./tasks";
 
 const STRIP = 36;
 /** How far a pressed tab moves before it counts as a drag. */
@@ -16,6 +17,8 @@ interface Tab {
   state: api.Status["state"];
   resume?: api.Resume;
   files?: api.FilesView;
+  /** To run once it is connected. */
+  command?: string;
   /** Changes when the view has to start over with the same tab. */
   version: number;
 }
@@ -41,6 +44,8 @@ interface Drag {
 
 export interface WorkspaceHandle {
   open: (node: api.Node) => void;
+  /** Opens a connection and runs a task on it. */
+  openAndRun: (node: api.Node, task: api.Task) => void;
 }
 
 const NO_FILES: api.FilesView = { open: false, path: "" };
@@ -51,13 +56,15 @@ const box = ({ x, y, width, height }: layouts.Rect) => ({ left: x, top: y, width
  * The tabs of one window, in one or more panes. Sessions are drawn over the panes rather than
  * inside them, so moving a tab between panes never restarts its view.
  */
-export function Workspace({ ref, detached = false, canSave, onSave, children }: {
+export function Workspace({ ref, detached = false, canSave, onSave, onTasks, children }: {
   ref?: Ref<WorkspaceHandle>;
   /** This window exists only for its tabs, and closes with the last one. */
   detached?: boolean;
   /** For connections from quick connect. */
   canSave?: (node: api.Node) => boolean;
   onSave?: (node: api.Node) => void;
+  /** Opens the list of tasks to change it. */
+  onTasks?: () => void;
   /** Shown when there are no tabs. */
   children?: ReactNode;
 }) {
@@ -68,7 +75,9 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
   const [area, setArea] = useState({ width: 0, height: 0 });
   const [drag, setDrag] = useState<Drag | null>(null);
   const [menu, setMenu] = useState<{ tab: string; x: number; y: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [taskMenu, setTaskMenu] = useState<{ tab: string; x: number; y: number; opener: HTMLElement | null; tasks: api.Task[] } | null>(null);
+  const [asking, setAsking] = useState<{ task: api.Task; on: string; run: () => void } | null>(null);
+  const [error, setError] = useState<{ title: string; text: string } | null>(null);
   const [closing, setClosing] = useState(0);
   const element = useRef<HTMLDivElement>(null);
   const handles = useRef(new Map<string, Handle>());
@@ -99,9 +108,29 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
     setTimeout(() => handles.current.get(id)?.focus());
   };
 
+  const open = (node: api.Node, command?: string) => add({ id: crypto.randomUUID(), node, command, state: "connecting", version: 0 });
+  const askFirst = (task: api.Task, node: api.Node, run: () => void) => (task.confirm ? setAsking({ task, on: node.name || node.host, run }) : run());
   useImperativeHandle(ref, () => ({
-    open: (node) => add({ id: crypto.randomUUID(), node, state: "connecting", version: 0 }),
+    open: (node) => open(node),
+    openAndRun: (node, task) => askFirst(task, node, () => open(node, task.command)),
   }));
+
+  const showTasks = async (tab: Tab, x: number, y: number, opener: HTMLElement | null = null) => {
+    try {
+      const { tasks, nodes } = await api.currentDocument();
+      setTaskMenu({ tab: tab.id, x, y, opener, tasks: tasksFor(tasks, nodes, tab.node) });
+    } catch (e) {
+      setError({ title: "Tasks not available", text: String(e) });
+    }
+  };
+  const runTask = (id: string, task: api.Task) => {
+    const tab = latest.current.tabs.find((t) => t.id === id);
+    if (!tab) return;
+    askFirst(task, tab.node, () => {
+      select(id);
+      handles.current.get(id)?.run(task.command);
+    });
+  };
 
   const setFiles = (id: string, set: (old: api.FilesView) => api.FilesView) =>
     change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === id ? { ...t, files: set(t.files ?? NO_FILES) } : t)) }));
@@ -119,7 +148,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
       await api.handOff({ node: tab.node, resume, files }, to, atCursor);
       remove(id);
     } catch (e) {
-      setError(`The tab couldn't be moved: ${e}`);
+      setError({ title: "Tab not moved", text: `The tab couldn't be moved: ${e}` });
       // Pick the session up again here.
       change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === id ? { ...t, resume, version: t.version + 1 } : t)) }));
     } finally {
@@ -324,10 +353,27 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
                 </div>
               );
             })}
-            {front?.node.kind === "ssh" && (
-              <button className="show-files" aria-pressed={!!front.files?.open} title="Files on this server" onClick={() => toggleFiles(front.id)}>
-                Files
-              </button>
+            {front && hasTerminal(front.node.kind) && (
+              <div className="tools">
+                <button
+                  className="show-tasks"
+                  aria-haspopup="menu"
+                  aria-expanded={taskMenu?.tab === front.id}
+                  title="Run saved commands"
+                  onClick={(e) => {
+                    if (taskMenu?.tab === front.id) return setTaskMenu(null);
+                    const at = e.currentTarget.getBoundingClientRect();
+                    showTasks(front, at.x, at.bottom + 4, e.currentTarget);
+                  }}
+                >
+                  Tasks
+                </button>
+                {front.node.kind === "ssh" && (
+                  <button className="show-files" aria-pressed={!!front.files?.open} title="Files on this server" onClick={() => toggleFiles(front.id)}>
+                    Files
+                  </button>
+                )}
+              </div>
             )}
           </div>
           );
@@ -340,6 +386,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
             key={`${tab.id} ${tab.version}`}
             node={tab.node}
             resume={tab.resume}
+            command={tab.command}
             visible={visible}
             focused={visible && pane.id === state.focused}
             style={box(body(place.get(pane.id)!))}
@@ -387,6 +434,11 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
               {state.tabs.find((t) => t.id === menu.tab)?.files?.open ? "Hide files" : "Show files"}
             </button>
           )}
+          {menuNode && hasTerminal(menuNode.kind) && (
+            <button role="menuitem" onClick={() => showTasks(state.tabs.find((t) => t.id === menu.tab)!, menu.x, menu.y)}>
+              Run task…
+            </button>
+          )}
           <button role="menuitem" disabled={menuPane.tabs.length < 2} onClick={() => arrange((l) => layouts.splitPane(l, menuPane.id, "right", menu.tab), menu.tab)}>
             Split right
           </button>
@@ -406,9 +458,42 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
           </button>
         </Menu>
       )}
+      {taskMenu && (
+        <Menu key={taskMenu.tab} x={taskMenu.x} y={taskMenu.y} opener={taskMenu.opener} onClose={() => setTaskMenu(null)}>
+          {taskMenu.tasks.map((task) => (
+            <button key={task.id} role="menuitem" title={task.command} disabled={state.tabs.find((t) => t.id === taskMenu.tab)?.state !== "connected"} onClick={() => runTask(taskMenu.tab, task)}>
+              {task.name}
+            </button>
+          ))}
+          {taskMenu.tasks.length === 0 && <p className="muted">No tasks for this connection</p>}
+          {onTasks && (
+            <button role="menuitem" className="after" onClick={onTasks}>
+              Manage tasks
+            </button>
+          )}
+        </Menu>
+      )}
+      {asking && (
+        <Dialog
+          title={`Run "${asking.task.name}" on ${asking.on}?`}
+          onCancel={() => setAsking(null)}
+          onSubmit={() => {
+            setAsking(null);
+            asking.run();
+          }}
+        >
+          <pre className="code">{asking.task.command}</pre>
+          <footer>
+            <button type="button" autoFocus onClick={() => setAsking(null)}>
+              Cancel
+            </button>
+            <button className="primary">Run</button>
+          </footer>
+        </Dialog>
+      )}
       {error && (
-        <Dialog title="Tab not moved" onCancel={() => setError(null)} onSubmit={() => setError(null)}>
-          <p>{error}</p>
+        <Dialog title={error.title} onCancel={() => setError(null)} onSubmit={() => setError(null)}>
+          <p>{error.text}</p>
           <footer>
             <button className="primary">OK</button>
           </footer>

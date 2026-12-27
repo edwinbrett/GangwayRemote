@@ -62,6 +62,12 @@ fn save_document(
     Ok(())
 }
 
+/// What is saved now, for windows that don't hold it themselves.
+#[tauri::command]
+fn current_document(current: State<CurrentDocument>) -> Document {
+    current.0.lock().unwrap().clone()
+}
+
 /// Reads a file's contents, sent as the raw body, without saving anything.
 #[tauri::command]
 async fn read_import(request: Request<'_>) -> Result<import::Import, String> {
@@ -358,6 +364,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_document,
             save_document,
+            current_document,
             read_import,
             op_vaults,
             op_items,

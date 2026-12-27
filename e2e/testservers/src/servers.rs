@@ -84,7 +84,13 @@ impl server::Handler for Ssh {
         if self.files.contains(&c) {
             return Ok(());
         }
-        if d == [4] {
+        if d.len() > 1 {
+            println!("ssh typed {:?}", String::from_utf8_lossy(d));
+        }
+        if d == b"P" {
+            // As shells do that take pasted text as one piece.
+            s.data(c, b"\x1b[?2004hPASTE-ON\r\n".to_vec())?;
+        } else if d == [4] {
             s.data(c, b"bye\r\n".to_vec())?;
             s.close(c)?;
         } else if d == b"F" {

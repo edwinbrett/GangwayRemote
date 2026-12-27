@@ -92,12 +92,28 @@ impl Node {
     }
 }
 
+/// Saved commands, typed into a terminal when run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    /// The folder or connection it is for. Every terminal connection if there is none.
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
     pub version: u32,
     #[serde(default)]
     pub nodes: Vec<Node>,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
 }
 
 impl Default for Document {
@@ -105,6 +121,7 @@ impl Default for Document {
         Self {
             version: DOCUMENT_VERSION,
             nodes: Vec::new(),
+            tasks: Vec::new(),
         }
     }
 }
@@ -204,6 +221,7 @@ mod tests {
         Document {
             version: DOCUMENT_VERSION,
             nodes,
+            tasks: Vec::new(),
         }
     }
 
@@ -216,6 +234,12 @@ mod tests {
         let ssh = node("ssh", Some("inner"), NodeKind::Ssh);
         let d = doc(vec![outer, inner, ssh]);
         assert_eq!(d.effective_credential("ssh").username, "outer-user");
+    }
+
+    #[test]
+    fn opens_files_from_before_there_were_tasks() {
+        let old: Document = serde_json::from_str(r#"{"version":1,"nodes":[]}"#).unwrap();
+        assert!(old.tasks.is_empty());
     }
 
     #[test]
