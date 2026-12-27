@@ -60,6 +60,8 @@ pub enum SessionCommand {
     },
     Ack(usize),
     Rdp(RdpInput),
+    /// Another window took over. It has none of the picture, and owes no acknowledgements.
+    Attached,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +102,74 @@ pub struct Running {
     pub commands: UnboundedSender<SessionCommand>,
     /// Ends the session at any point, including while connecting or prompting.
     pub cancel: Arc<Notify>,
+    pub link: Arc<Mutex<Link>>,
+    /// The window that shows it. The session ends if that window goes away.
+    pub window: String,
+    /// It ended while no window was attached, and the next one still has to hear about it.
+    pub finished: bool,
+}
+
+type Channels = (Channel<SessionEvent>, Channel<InvokeResponseBody>);
+
+enum Message {
+    Event(SessionEvent),
+    Data(Vec<u8>),
+}
+
+/// Where a session's output goes. While a tab moves between windows it goes nowhere, and waits.
+/// Terminals stop at `MAX_UNACKED` and RDP after two frames, so little can pile up.
+#[derive(Default)]
+pub struct Link {
+    channels: Option<Channels>,
+    waiting: Vec<Message>,
+    sent: Sent,
+}
+
+/// How much the attached window has been sent, so that it can tell when it has it all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Sent {
+    events: usize,
+    data: usize,
+}
+
+impl Link {
+    pub fn new(channels: Channels) -> Self {
+        Self {
+            channels: Some(channels),
+            ..Default::default()
+        }
+    }
+
+    fn send(&mut self, message: Message) -> Result<(), String> {
+        let Some((events, data)) = &self.channels else {
+            self.waiting.push(message);
+            return Ok(());
+        };
+        let result = match message {
+            Message::Event(event) => {
+                self.sent.events += 1;
+                events.send(event)
+            }
+            Message::Data(bytes) => {
+                self.sent.data += 1;
+                data.send(InvokeResponseBody::Raw(bytes))
+            }
+        };
+        result.map_err(|e| e.to_string())
+    }
+
+    fn hold(&mut self) -> Sent {
+        self.channels = None;
+        std::mem::take(&mut self.sent)
+    }
+
+    fn attach(&mut self, channels: Channels) {
+        self.channels = Some(channels);
+        self.sent = Sent::default();
+        for message in std::mem::take(&mut self.waiting) {
+            let _ = self.send(message);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -120,6 +190,58 @@ impl Sessions {
         if let Some(session) = self.running.lock().unwrap().get(id) {
             session.cancel.notify_one();
         }
+        self.running
+            .lock()
+            .unwrap()
+            .retain(|key, session| key != id || !session.finished);
+    }
+
+    /// Stops output so that the tab can move. `None` if the session has ended.
+    pub fn hold(&self, id: &str) -> Option<Sent> {
+        let running = self.running.lock().unwrap();
+        let sent = running.get(id)?.link.lock().unwrap().hold();
+        Some(sent)
+    }
+
+    /// Sends output, and whatever is waiting, to another window. False if there is no session.
+    pub fn attach(&self, id: &str, window: &str, channels: Channels) -> bool {
+        let mut running = self.running.lock().unwrap();
+        let Some(session) = running.get_mut(id) else {
+            return false;
+        };
+        session.window = window.into();
+        session.link.lock().unwrap().attach(channels);
+        let _ = session.commands.send(SessionCommand::Attached);
+        if session.finished {
+            running.remove(id);
+        }
+        true
+    }
+
+    /// Makes a window responsible for a session before it attaches.
+    pub fn give(&self, id: &str, window: &str) {
+        if let Some(session) = self.running.lock().unwrap().get_mut(id) {
+            session.window = window.into();
+        }
+    }
+
+    /// Called once the last event has been sent.
+    pub fn finish(&self, id: &str) {
+        let mut running = self.running.lock().unwrap();
+        if let Some(session) = running.get_mut(id) {
+            session.finished = session.link.lock().unwrap().channels.is_none();
+            if !session.finished {
+                running.remove(id);
+            }
+        }
+    }
+
+    pub fn window_gone(&self, window: &str) {
+        let mut running = self.running.lock().unwrap();
+        running.retain(|_, session| session.window != window || !session.finished);
+        for session in running.values().filter(|s| s.window == window) {
+            session.cancel.notify_one();
+        }
     }
 
     pub fn answer(&self, id: &str, answer: Answer) {
@@ -133,13 +255,12 @@ impl Sessions {
 #[derive(Clone)]
 pub struct SessionIo {
     pub app: tauri::AppHandle,
-    pub events: Channel<SessionEvent>,
-    pub data: Channel<InvokeResponseBody>,
+    pub link: Arc<Mutex<Link>>,
 }
 
 impl SessionIo {
     pub fn event(&self, event: SessionEvent) {
-        let _ = self.events.send(event);
+        let _ = self.link.lock().unwrap().send(Message::Event(event));
     }
 
     pub fn status(&self, message: impl Into<String>) {
@@ -153,9 +274,7 @@ impl SessionIo {
     }
 
     pub fn data(&self, bytes: Vec<u8>) -> Result<(), String> {
-        self.data
-            .send(InvokeResponseBody::Raw(bytes))
-            .map_err(|e| e.to_string())
+        self.link.lock().unwrap().send(Message::Data(bytes))
     }
 
     async fn ask(&self, prompt: Prompt) -> Option<Answer> {
@@ -212,4 +331,73 @@ pub async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     .map_err(|e| format!("Couldn't connect to {host}:{port}: {e}"))?;
     let _ = stream.set_nodelay(true);
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Channels that note what they carry.
+    fn channels(log: &Arc<Mutex<Vec<String>>>, name: &'static str) -> Channels {
+        let (a, b) = (log.clone(), log.clone());
+        let events = Channel::new(move |_| {
+            a.lock().unwrap().push(format!("{name} event"));
+            Ok(())
+        });
+        let data = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                b.lock().unwrap().push(format!("{name} {bytes:?}"));
+            }
+            Ok(())
+        });
+        (events, data)
+    }
+
+    #[test]
+    fn moving_between_windows_loses_and_repeats_nothing() {
+        let log = Arc::default();
+        let mut link = Link::new(channels(&log, "old"));
+        link.send(Message::Data(vec![1])).unwrap();
+        assert_eq!(link.hold(), Sent { events: 0, data: 1 });
+        link.send(Message::Data(vec![2])).unwrap();
+        link.send(Message::Event(SessionEvent::Closed { error: None }))
+            .unwrap();
+        link.attach(channels(&log, "new"));
+        link.send(Message::Data(vec![3])).unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["old [1]", "new [2]", "new event", "new [3]"]
+        );
+        assert_eq!(link.hold(), Sent { events: 1, data: 2 });
+    }
+
+    fn running(link: Arc<Mutex<Link>>) -> Running {
+        Running {
+            commands: tokio::sync::mpsc::unbounded_channel().0,
+            cancel: Arc::default(),
+            link,
+            window: "main".into(),
+            finished: false,
+        }
+    }
+
+    #[test]
+    fn a_session_that_ends_while_moving_is_kept_until_the_new_window_hears() {
+        let log = Arc::default();
+        let sessions = Sessions::default();
+        let link = Arc::new(Mutex::new(Link::new(channels(&log, "old"))));
+        let insert = |id: &str| {
+            let mut all = sessions.running.lock().unwrap();
+            all.insert(id.into(), running(link.clone()));
+        };
+        insert("a");
+        sessions.finish("a");
+        assert!(sessions.hold("a").is_none());
+
+        insert("b");
+        sessions.hold("b").unwrap();
+        sessions.finish("b");
+        assert!(sessions.attach("b", "other", channels(&log, "new")));
+        assert!(!sessions.attach("b", "other", channels(&log, "new")));
+    }
 }

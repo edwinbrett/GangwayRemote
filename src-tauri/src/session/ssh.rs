@@ -97,6 +97,7 @@ pub async fn run(
                     channel.window_change(width.into(), height.into(), 0, 0).await.map_err(|e| e.to_string())?;
                 }
                 Some(SessionCommand::Ack(n)) => unacked = unacked.saturating_sub(n),
+                Some(SessionCommand::Attached) => unacked = 0,
                 Some(SessionCommand::Rdp(_)) => {}
                 None => return Ok(()),
             }

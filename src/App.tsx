@@ -2,13 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import { Editor } from "./Editor";
 import { Dialog } from "./PromptDialog";
-import { SessionView, type SessionState } from "./SessionView";
-
-interface Tab {
-  id: string;
-  node: api.Node;
-  state: SessionState;
-}
+import { Workspace, type WorkspaceHandle } from "./Workspace";
 
 const byName = (a: api.Node, b: api.Node) =>
   Number(b.kind === "folder") - Number(a.kind === "folder") || a.name.localeCompare(b.name, undefined, { numeric: true });
@@ -21,8 +15,7 @@ export function App() {
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState<{ node: api.Node; isNew: boolean } | null>(null);
   const [deleting, setDeleting] = useState<api.Node | null>(null);
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [activeTab, setActiveTab] = useState<string | null>(null);
+  const workspace = useRef<WorkspaceHandle>(null);
   const search = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -66,16 +59,7 @@ export function App() {
 
   const open = (node: api.Node) => {
     if (node.kind === "folder") return toggle(node.id);
-    const tab: Tab = { id: crypto.randomUUID(), node, state: "connecting" };
-    setTabs((all) => [...all, tab]);
-    setActiveTab(tab.id);
-  };
-
-  const closeTab = (id: string) => {
-    const index = tabs.findIndex((t) => t.id === id);
-    const rest = tabs.filter((t) => t.id !== id);
-    setTabs(rest);
-    if (activeTab === id) setActiveTab(rest[Math.min(index, rest.length - 1)]?.id ?? null);
+    workspace.current!.open(node);
   };
 
   const create = (kind: api.Kind) => {
@@ -177,41 +161,14 @@ export function App() {
         )}
       </aside>
       <main>
-        {tabs.length > 0 && (
-          <div className="tabs" role="tablist" aria-label="Sessions">
-            {tabs.map((tab) => (
-              <div key={tab.id} className={`tab ${tab.state}`} data-active={tab.id === activeTab}>
-                <button role="tab" aria-selected={tab.id === activeTab} onClick={() => setActiveTab(tab.id)} onAuxClick={(e) => e.button === 1 && closeTab(tab.id)}>
-                  <span className="dot" aria-label={tab.state} />
-                  {tab.node.name}
-                </button>
-                <button className="close" aria-label={`Close ${tab.node.name}`} onClick={() => closeTab(tab.id)}>
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="sessions">
-          {tabs.map((tab) => (
-            <SessionView
-              key={tab.id}
-              node={tab.node}
-              active={tab.id === activeTab}
-              onState={(state) => setTabs((all) => all.map((t) => (t.id === tab.id ? { ...t, state } : t)))}
-            />
-          ))}
-          {tabs.length === 0 && (
-            <div className="empty">
-              <p>{nodes.length ? "Double-click a connection to open it." : "Add your first server to get started."}</p>
-              {nodes.length === 0 && (
-                <button className="primary" onClick={() => create("ssh")}>
-                  New connection
-                </button>
-              )}
-            </div>
+        <Workspace ref={workspace}>
+          <p>{nodes.length ? "Double-click a connection to open it." : "Add your first server to get started."}</p>
+          {nodes.length === 0 && (
+            <button className="primary" onClick={() => create("ssh")}>
+              New connection
+            </button>
           )}
-        </div>
+        </Workspace>
       </main>
       {editing && (
         <Editor

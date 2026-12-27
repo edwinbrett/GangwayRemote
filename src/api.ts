@@ -83,22 +83,59 @@ export const opVaults = () => invoke<OpEntry[]>("op_vaults");
 export const opItems = (vault: string) => invoke<OpItem[]>("op_items", { vault });
 export const opFields = (vault: string, item: string) => invoke<OpField[]>("op_fields", { vault, item });
 
+/** What a tab takes along to another window. */
+export interface Resume {
+  sessionId: string;
+  status: Status;
+  /** A terminal's contents. Desktops are sent again by the session. */
+  screen: { cols: number; rows: number; text: string } | null;
+}
+export interface Status {
+  state: "connecting" | "connected" | "closed";
+  message: string;
+  error: string | null;
+  prompts: { id: string; prompt: Prompt }[];
+}
+export interface MovingTab {
+  node: Node;
+  resume: Resume;
+}
+
+type OnEvent = (event: SessionEvent) => void;
+type OnData = (data: Uint8Array) => void;
+
+function channels(onEvent: OnEvent, onData: OnData) {
+  const events = new Channel<SessionEvent>();
+  events.onmessage = onEvent;
+  const data = new Channel<ArrayBuffer | number[]>();
+  // Tauri may deliver small binary messages as a plain array.
+  data.onmessage = (raw) => onData(raw instanceof ArrayBuffer ? new Uint8Array(raw) : Uint8Array.from(raw));
+  return { events, data };
+}
+
 export function openSession(
   sessionId: string,
   nodeId: string,
   width: number,
   height: number,
   scale: number,
-  onEvent: (event: SessionEvent) => void,
-  onData: (data: Uint8Array) => void,
+  onEvent: OnEvent,
+  onData: OnData,
 ) {
-  const events = new Channel<SessionEvent>();
-  events.onmessage = onEvent;
-  const data = new Channel<ArrayBuffer | number[]>();
-  // Tauri may deliver small binary messages as a plain array.
-  data.onmessage = (raw) => onData(raw instanceof ArrayBuffer ? new Uint8Array(raw) : Uint8Array.from(raw));
-  return invoke<void>("open_session", { sessionId, nodeId, width, height, scale, events, data });
+  return invoke<void>("open_session", { sessionId, nodeId, width, height, scale, ...channels(onEvent, onData) });
 }
+
+/** Stops a session's output and says how much was sent. Null if it has ended. */
+export const holdSession = (id: string) => invoke<{ events: number; data: number } | null>("hold_session", { id });
+export const attachSession = (id: string, onEvent: OnEvent, onData: OnData) =>
+  invoke<boolean>("attach_session", { id, ...channels(onEvent, onData) });
+
+/** Passes a tab to the window with this label, or to a new window. */
+export const handOff = (tab: MovingTab, to: string | null, atCursor: boolean) =>
+  invoke<void>("hand_off", { tab, sessionId: tab.resume.sessionId, to, atCursor });
+export const takeHandoffs = () => invoke<MovingTab[]>("take_handoffs");
+export const windowUnderCursor = () => invoke<string | null>("window_under_cursor");
+export const otherWindows = () => invoke<number>("other_windows");
 
 export const sessionInput = (id: string, data: string) => invoke("session_input", { id, data });
 export const sessionResize = (id: string, width: number, height: number, scale = 100) =>

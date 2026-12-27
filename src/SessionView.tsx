@@ -1,4 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
+import { SerializeAddon } from "@xterm/addon-serialize";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
@@ -6,88 +7,127 @@ import * as api from "./api";
 import { PromptDialog } from "./PromptDialog";
 import { SCANCODES } from "./scancodes";
 
-export type SessionState = "connecting" | "connected" | "closed";
+export interface Handle {
+  focus: () => void;
+  /** Lets go of the session without ending it, so that another window can take it. */
+  release: () => Promise<api.Resume>;
+}
 
 interface Props {
   node: api.Node;
-  active: boolean;
-  onState: (state: SessionState) => void;
-}
-
-interface Pending {
-  id: string;
-  prompt: api.Prompt;
+  /** Continues a session from another window instead of starting one. */
+  resume?: api.Resume;
+  /** On screen: the front tab of its pane. */
+  visible: boolean;
+  /** In the pane being used. Only this one takes the keyboard and shows dialogs. */
+  focused: boolean;
+  onState: (state: api.Status["state"]) => void;
+  onFocus: () => void;
+  onHandle: (handle: Handle | null) => void;
+  style: React.CSSProperties;
 }
 
 /** One tab. Reconnecting remounts the inner view with a new session id. */
-export function SessionView({ node, active, onState }: Props) {
+export function SessionView({ style, ...props }: Props) {
   const [attempt, setAttempt] = useState(0);
   return (
-    <div className="session" hidden={!active}>
-      <Attempt key={attempt} node={node} active={active} onState={onState} onRetry={() => setAttempt((n) => n + 1)} />
+    <div className="session" hidden={!props.visible} style={style} onPointerDownCapture={props.onFocus}>
+      <Attempt key={attempt} {...props} resume={attempt ? undefined : props.resume} onRetry={() => setAttempt((n) => n + 1)} />
     </div>
   );
 }
 
-function Attempt({ node, active, onState, onRetry }: Props & { onRetry: () => void }) {
-  const [state, setState] = useState<SessionState>("connecting");
-  const [message, setMessage] = useState("Connecting…");
-  const [error, setError] = useState<string | null>(null);
-  const [prompts, setPrompts] = useState<Pending[]>([]);
+const STARTING: api.Status = { state: "connecting", message: "Connecting…", error: null, prompts: [] };
+
+function Attempt({ node, resume, focused, onState, onFocus, onHandle, onRetry }: Omit<Props, "style"> & { onRetry: () => void }) {
+  const [status, setStatus] = useState(resume?.status ?? STARTING);
+  // The same, but never behind, for handing over.
+  const latest = useRef(status);
   const surface = useRef<HTMLDivElement>(null);
   const focus = useRef<() => void>(() => {});
+  const update = (change: Partial<api.Status>) => {
+    latest.current = { ...latest.current, ...change };
+    setStatus(latest.current);
+    if (change.state) onState(change.state);
+  };
 
   useEffect(() => {
-    const id = crypto.randomUUID();
+    const id = resume?.sessionId ?? crypto.randomUUID();
+    const got = { events: 0, data: 0 };
     let disposed = false;
-    const update = (next: SessionState) => {
-      setState(next);
-      onState(next);
-    };
-    update("connecting");
+    let released = false;
+    update({ state: latest.current.state });
 
-    const start = node.kind === "rdp" ? startDesktop : startTerminal;
-    const view = start(surface.current!, id);
+    const view = (node.kind === "rdp" ? startDesktop : startTerminal)(surface.current!, id);
     focus.current = view.focus;
 
     const onEvent = (event: api.SessionEvent) => {
+      got.events++;
       if (disposed) return;
       switch (event.type) {
         case "status":
-          return setMessage(event.message);
+          return update({ message: event.message });
         case "connected":
-          update("connected");
-          return view.focus();
+          return update({ state: "connected" });
         case "prompt":
-          return setPrompts((all) => [...all, { id: event.id, prompt: event.prompt }]);
+          return update({ prompts: [...latest.current.prompts, { id: event.id, prompt: event.prompt }] });
         case "closed":
-          setPrompts([]);
-          setError(event.error);
-          return update("closed");
+          return update({ state: "closed", error: event.error, prompts: [] });
       }
     };
-    const { width, height, scale } = view.size();
-    api
-      .openSession(id, node.id, width, height, scale, onEvent, (data) => !disposed && view.data(data))
-      .catch((e) => onEvent({ type: "closed", error: String(e) }));
+    const onData = (data: Uint8Array) => {
+      got.data++;
+      if (!disposed) view.data(data);
+    };
+    const start = async () => {
+      if (!resume) {
+        const { width, height, scale } = view.size();
+        return api.openSession(id, node.id, width, height, scale, onEvent, onData);
+      }
+      if (resume.screen) await view.restore(resume.screen);
+      if (disposed) return;
+      if (resume.status.state === "closed") return api.closeSession(id);
+      if (!(await api.attachSession(id, onEvent, onData))) throw "The session ended while it was moving.";
+      // This window is probably another size.
+      const { width, height, scale } = view.size();
+      await api.sessionResize(id, width, height, scale);
+    };
+    const started = start().catch((e) => {
+      update({ state: "closed", error: String(e), prompts: [] });
+    });
 
+    onHandle({
+      focus: view.focus,
+      release: async () => {
+        await started;
+        const sent = latest.current.state === "closed" ? null : await api.holdSession(id);
+        // Output already on its way has to land before the contents are copied.
+        const arrived = () => (sent ? got.events >= sent.events && got.data >= sent.data : latest.current.state === "closed");
+        for (const end = Date.now() + 3000; !arrived() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 5));
+        const screen = await view.contents();
+        released = true;
+        return { sessionId: id, status: latest.current, screen };
+      },
+    });
     return () => {
       disposed = true;
-      api.closeSession(id);
+      onHandle(null);
+      if (!released) api.closeSession(id);
       view.dispose();
     };
     // A session belongs to the connection it was opened with. Later edits apply on reconnect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const { state, message, error, prompts } = status;
   useEffect(() => {
-    if (active && state === "connected" && prompts.length === 0) focus.current();
-  }, [active, state, prompts.length]);
+    if (focused && state === "connected" && prompts.length === 0) focus.current();
+  }, [focused, state, prompts.length]);
 
   const prompt = prompts[0];
   const answer = (value: api.Answer) => {
     api.answerPrompt(prompt.id, value);
-    setPrompts((all) => all.slice(1));
+    update({ prompts: latest.current.prompts.slice(1) });
   };
 
   return (
@@ -95,19 +135,26 @@ function Attempt({ node, active, onState, onRetry }: Props & { onRetry: () => vo
       <div ref={surface} className={`surface ${node.kind === "rdp" ? "desktop" : "terminal"}`} />
       {state !== "connected" && (
         <div className={`notice ${state}`} role="status">
-          {state === "connecting" ? (
-            <p>{message}</p>
-          ) : (
+          {state === "closed" ? (
             <>
               <p>{error ?? "Session ended."}</p>
               <button className="primary" onClick={onRetry}>
                 Reconnect
               </button>
             </>
+          ) : prompt && !focused ? (
+            <>
+              <p>{prompt.prompt.title}</p>
+              <button className="primary" onClick={onFocus}>
+                Answer
+              </button>
+            </>
+          ) : (
+            <p>{message}</p>
           )}
         </div>
       )}
-      {prompt && active && <PromptDialog key={prompt.id} host={node.name || node.host} prompt={prompt.prompt} onAnswer={answer} />}
+      {prompt && focused && <PromptDialog key={prompt.id} host={node.name || node.host} prompt={prompt.prompt} onAnswer={answer} />}
     </>
   );
 }
@@ -117,6 +164,8 @@ interface View {
   size: () => { width: number; height: number; scale: number };
   data: (data: Uint8Array) => void;
   focus: () => void;
+  contents: () => Promise<api.Resume["screen"]>;
+  restore: (screen: NonNullable<api.Resume["screen"]>) => Promise<void>;
   dispose: () => void;
 }
 
@@ -143,7 +192,9 @@ function startTerminal(element: HTMLElement, id: string): View {
     theme: { background: "#11161d", foreground: "#dee5ee", cursor: "#5aa2ff", selectionBackground: "#1d4680" },
   });
   const fit = new FitAddon();
+  const serialize = new SerializeAddon();
   terminal.loadAddon(fit);
+  terminal.loadAddon(serialize);
   terminal.open(element);
   fit.fit();
   terminal.onData((data) => api.sessionInput(id, data));
@@ -162,6 +213,17 @@ function startTerminal(element: HTMLElement, id: string): View {
     size: () => ({ width: terminal.cols, height: terminal.rows, scale: 100 }),
     data: (data) => terminal.write(data, () => api.sessionAck(id, data.length)),
     focus: () => terminal.focus(),
+    contents: async () => {
+      // Wait for everything already handed to the terminal.
+      await new Promise<void>((done) => terminal.write("", done));
+      return { cols: terminal.cols, rows: terminal.rows, text: serialize.serialize() };
+    },
+    restore: async ({ cols, rows, text }) => {
+      // Lines were wrapped for the old size.
+      terminal.resize(cols, rows);
+      await new Promise<void>((done) => terminal.write(text, done));
+      fit.fit();
+    },
     dispose: () => {
       unwatch();
       terminal.dispose();
@@ -314,6 +376,8 @@ function startDesktop(element: HTMLElement, id: string): View {
       }
     },
     focus: () => canvas.focus(),
+    contents: async () => null,
+    restore: async () => {},
     dispose: () => {
       unwatch();
       observer.disconnect();

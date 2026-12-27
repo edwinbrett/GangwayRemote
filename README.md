@@ -12,7 +12,7 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # installers in src-tauri/target/release/bundle
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs` for the pane layout.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and a stand-in `op`. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
@@ -28,11 +28,17 @@ Install the [1Password CLI](https://www.1password.dev/cli/get-started/) and turn
 
 Only `op://` references are saved. Secrets are read when you connect. Saving a plain password is refused.
 
+## Panes and windows
+
+Drag a tab to an edge of a session to split the window, onto another tab strip to move it there, or out of the window to give it a window of its own. Right-clicking a tab offers the same. Sessions stay connected throughout. Closing a detached window puts its tabs back in the main one, and closing the main window closes everything.
+
 ## How it fits together
 
 | Path | Purpose |
 |---|---|
 | `src/` | React UI: tree, tabs, editor, terminal and RDP canvas |
+| `src/layout.ts`, `src/Workspace.tsx` | Panes, tab dragging and passing tabs between windows |
+| `src-tauri/src/windows.rs` | Extra windows and tabs on their way to them |
 | `src-tauri/src/model.rs` | Saved document, validation and credential inheritance |
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |

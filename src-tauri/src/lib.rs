@@ -3,15 +3,18 @@ mod onepassword;
 mod session;
 mod store;
 mod trust;
+mod windows;
 
 use std::sync::{Arc, Mutex};
 
 use model::{is_op_ref, CredentialConfig, CredentialMode, Document, NodeKind};
-use session::{Answer, RdpInput, Running, SessionCommand, SessionEvent, SessionIo, Sessions};
+use session::{
+    Answer, Link, RdpInput, Running, Sent, SessionCommand, SessionEvent, SessionIo, Sessions,
+};
 use store::Store;
 use tauri::{
     ipc::{Channel, InvokeResponseBody},
-    AppHandle, Manager, State,
+    AppHandle, Manager, State, WebviewWindow, WindowEvent,
 };
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
@@ -110,6 +113,7 @@ async fn resolve_credentials(
 #[allow(clippy::too_many_arguments)] // Each one is a named argument in the UI's call.
 async fn open_session(
     app: AppHandle,
+    window: WebviewWindow,
     session_id: String,
     node_id: String,
     width: u16,
@@ -134,9 +138,13 @@ async fn open_session(
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let cancel = Arc::new(Notify::new());
+    let link = Arc::new(Mutex::new(Link::new((events, data))));
     let running = Running {
         commands: tx,
         cancel: cancel.clone(),
+        link: link.clone(),
+        window: window.label().into(),
+        finished: false,
     };
     app.state::<Sessions>()
         .running
@@ -145,8 +153,7 @@ async fn open_session(
         .insert(session_id.clone(), running);
     let io = SessionIo {
         app: app.clone(),
-        events,
-        data,
+        link,
     };
 
     // A thread each: IronRDP's futures can't move between threads, and decoding its graphics
@@ -177,14 +184,10 @@ async fn open_session(
                 result = work => result,
                 _ = cancel.notified() => Ok(()),
             };
-            app.state::<Sessions>()
-                .running
-                .lock()
-                .unwrap()
-                .remove(&session_id);
             io.event(SessionEvent::Closed {
                 error: result.err(),
             });
+            app.state::<Sessions>().finish(&session_id);
         })
     });
     Ok(())
@@ -216,6 +219,22 @@ fn session_rdp_input(id: String, input: RdpInput, sessions: State<Sessions>) {
 }
 
 #[tauri::command]
+fn hold_session(id: String, sessions: State<Sessions>) -> Option<Sent> {
+    sessions.hold(&id)
+}
+
+#[tauri::command]
+fn attach_session(
+    id: String,
+    events: Channel<SessionEvent>,
+    data: Channel<InvokeResponseBody>,
+    window: WebviewWindow,
+    sessions: State<Sessions>,
+) -> bool {
+    sessions.attach(&id, window.label(), (events, data))
+}
+
+#[tauri::command]
 fn close_session(id: String, sessions: State<Sessions>) {
     sessions.close(&id);
 }
@@ -237,8 +256,18 @@ pub fn run() {
             app.manage(Store::new(dir)?);
             app.manage(CurrentDocument(Mutex::default()));
             app.manage(Sessions::default());
+            app.manage(windows::Handoffs::default());
             app.manage(trust::TrustLock::default());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                window.state::<Sessions>().window_gone(window.label());
+                // The other windows have no connection list of their own.
+                if window.label() == windows::MAIN {
+                    window.app_handle().exit(0);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             load_document,
@@ -251,7 +280,13 @@ pub fn run() {
             session_resize,
             session_ack,
             session_rdp_input,
+            hold_session,
+            attach_session,
             close_session,
+            windows::hand_off,
+            windows::take_handoffs,
+            windows::window_under_cursor,
+            windows::other_windows,
             answer_prompt,
         ])
         .run(tauri::generate_context!())

@@ -50,6 +50,31 @@ const cdp = (method, params = {}) => new Promise((res, rej) => {
   waiting.set(id, { res, rej });
   ws.send(JSON.stringify({ id, method, params }));
 });
+// Each window is a page with its own debugger. `ws` is the one being driven.
+const known = new Set();
+const newWindow = async () => {
+  let page;
+  try {
+    page = (await (await fetch("http://127.0.0.1:9333/json")).json()).find((t) => t.type === "page" && !known.has(t.id));
+  } catch {}
+  if (!page) return;
+  known.add(page.id);
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r, j) => ((socket.onopen = r), (socket.onerror = j)));
+  socket.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description ?? "exception");
+    if (d.method === "Log.entryAdded" && d.params.entry.level === "error") errors.push(d.params.entry.text);
+    const w = waiting.get(d.id);
+    if (w) waiting.delete(d.id), d.error ? w.rej(new Error(d.error.message)) : w.res(d.result);
+  };
+  ws = socket;
+  await cdp("Runtime.enable");
+  await cdp("Log.enable");
+  return socket;
+};
+/** Clicks the X of the test app's window with this title, never another copy's. */
+const closeWindow = (title) => new Promise((done) => spawn("powershell", ["-NoProfile", "-Command", `Add-Type 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string c, string t); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; $h = [IntPtr]::Zero; $found = 'none'; while (($h = [W]::FindWindowEx([IntPtr]::Zero, $h, [NullString]::Value, '${title}')) -ne [IntPtr]::Zero) { $owner = 0; [void][W]::GetWindowThreadProcessId($h, [ref]$owner); if ($owner -eq ${child.pid}) { $found = [W]::PostMessage($h, 16, 0, 0); break } }; $found`]).stdout.on("data", (d) => done(String(d).trim())));
 const js = async (expression) => {
   const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
@@ -134,7 +159,9 @@ const slowLink = () => net.createServer((client) => {
   for (const [a, b] of [[client, upstream], [upstream, client]]) a.on("error", () => {}), a.on("close", () => b.destroy());
 }).listen(3490, "127.0.0.1");
 
+let mainWindow;
 const step = async (name, fn) => {
+  if (mainWindow) ws = mainWindow;
   try {
     await fn();
   } catch (e) {
@@ -145,22 +172,7 @@ const step = async (name, fn) => {
 
 try {
   await until("servers", () => log.includes("servers ready"));
-  const page = await until("webview", async () => {
-    try {
-      return (await (await fetch("http://127.0.0.1:9333/json")).json()).find((t) => t.type === "page");
-    } catch {}
-  }, 15000);
-  ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = j)));
-  ws.onmessage = (m) => {
-    const d = JSON.parse(m.data);
-    if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description ?? "exception");
-    if (d.method === "Log.entryAdded" && d.params.entry.level === "error") errors.push(d.params.entry.text);
-    const w = waiting.get(d.id);
-    if (w) waiting.delete(d.id), d.error ? w.rej(new Error(d.error.message)) : w.res(d.result);
-  };
-  await cdp("Runtime.enable");
-  await cdp("Log.enable");
+  mainWindow = await until("webview", () => newWindow(), 15000);
   await until("tree", () => js(`!!document.getElementById("node-ssh")`));
   await shot("1-start");
 
@@ -235,8 +247,10 @@ try {
       await openDesktop(id);
       check(`${kind}: NLA sign-in and correct picture`, true, (await quadrants()).join(" "));
       if (id === "rdp") check("RDP: uses the graphics pipeline with H.264", /H\.264 true/.test(log.slice(from)), log.slice(from).match(/rdp graphics ready (\w+)/)?.[1]);
-      const box = await desktopBox();
       const ratio = await js("devicePixelRatio");
+      let box;
+      // The window may still be settling after a simulated size.
+      await until("desktop to fit", async () => { box = await desktopBox(); return Math.abs(box.pw * ratio - box.cw) < 2 && Math.abs(box.ph * ratio - box.ch) < 2 && (await goodPicture()); });
       check(`${kind}: desktop matches the window`, Math.abs(box.pw * ratio - box.cw) < 2 && Math.abs(box.ph * ratio - box.ch) < 2, `desktop ${box.cw}x${box.ch}, pane ${box.pw}x${box.ph}`);
       await until("cursor", async () => (await desktopBox()).cursor.includes("url("));
       check(`${kind}: pointer is drawn locally`, / 5 6, default$/.test((await desktopBox()).cursor));
@@ -324,6 +338,112 @@ try {
     }
   });
 
+  const tabNames = () => js(`[...document.querySelectorAll(".tabs")].map((s) => [...s.querySelectorAll('[role="tab"]')].map((b) => b.textContent).join(","))`);
+  const tabBox = (name) => js(`(() => { const b = [...document.querySelectorAll('[role="tab"]')].find((b) => b.textContent === ${JSON.stringify(name)})?.getBoundingClientRect(); return b && { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+  const mouse = (type, x, y) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+  const dragTab = async (name, x, y, end = "drop") => {
+    const from = await tabBox(name);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...from });
+    await mouse("mousePressed", from.x, from.y);
+    for (const k of [0.1, 0.5, 1]) await mouse("mouseMoved", from.x + (x - from.x) * k, from.y + (y - from.y) * k);
+    if (end === "drop") return mouse("mouseReleased", x, y);
+  };
+  const choose = async (name, item) => {
+    const at = await tabBox(name);
+    for (const type of ["mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, ...at, button: "right", clickCount: 1 });
+    await until("menu " + item, () => js(`(() => { const b = [...document.querySelectorAll(".menu button")].find((b) => b.textContent === ${JSON.stringify(item)}); b?.click(); return !!b; })()`));
+  };
+  const space = () => js(`(() => { const r = document.querySelector(".workspace").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+  const signIns = () => (log.match(/ssh auth ok=true/g) ?? []).length + (log.match(/rdp initial/g) ?? []).length;
+
+  await step("split", async () => {
+    const before = signIns();
+    const s = await space();
+    // The page of the telnet session, to tell whether it was rebuilt.
+    await click(...Object.values(await tabBox("Test Telnet")));
+    await until("telnet", async () => (await screen()).includes("login: admin"));
+    await dragTab("Test Telnet", s.x + s.w - 40, s.y + s.h / 2, "hold");
+    await sleep(200); // The highlight slides into place.
+    check("Split: dragging shows where the tab will go", await js(`(() => { const d = document.querySelector(".drop").getBoundingClientRect(); return Math.abs(d.width - ${s.w / 2}) < 3; })()`));
+    await shot("8-dragging");
+    await press("Escape", "Escape", 27);
+    await mouse("mouseReleased", s.x + s.w - 40, s.y + s.h / 2);
+    check("Split: Escape cancels a drag", (await tabNames()).length === 1);
+
+    await dragTab("Test Telnet", s.x + s.w - 40, s.y + s.h / 2);
+    await until("two panes", async () => (await tabNames()).length === 2);
+    await text("X");
+    await until("typing in the new pane", async () => (await screen()).includes("login: adminX"));
+    check("Split: dropping at an edge makes a pane, session intact", true, (await tabNames()).join(" | "));
+
+    await dragTab("Older RDP", s.x + s.w * 0.75, s.y + s.h - 30);
+    await until("three panes", async () => (await tabNames()).length === 3);
+    await until("desktop to fit its pane", async () => { const b = await desktopBox(); return Math.abs(b.cw - b.pw) < 2 && Math.abs(b.ch - b.ph) < 2 && b.pw < s.w * 0.6 && (await goodPicture()); });
+    const old = await desktopBox();
+    check("Split: a remote desktop resizes to its pane", true, `${old.cw}x${old.ch}`);
+    await click(...Object.values(await tabBox("Via 1Password")));
+    await text("typed left");
+    await until("typing in the left pane", async () => (await screen()).includes("typed left"));
+    await shot("9-split");
+
+    const bar = await js(`(() => { const r = document.querySelector(".divider.row").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...bar });
+    await mouse("mousePressed", bar.x, bar.y);
+    for (const dx of [40, 120, 200]) await mouse("mouseMoved", bar.x + dx, bar.y);
+    await mouse("mouseReleased", bar.x + 200, bar.y);
+    await until("narrower desktop", async () => { const b = await desktopBox(); return Math.abs(b.pw - (old.pw - 200)) < 4 && Math.abs(b.cw - b.pw) < 2 && (await goodPicture()); });
+    check("Split: dragging the divider resizes both sides", true);
+
+    const right = await tabBox("Test Telnet");
+    await dragTab("Older RDP", right.x - 30, right.y);
+    await until("two panes again", async () => (await tabNames()).join("|").includes("Older RDP,Test Telnet"));
+    check("Split: dropping on a tab strip joins that pane and empties close", (await tabNames()).length === 2, (await tabNames()).join(" | "));
+    check("Split: nothing reconnected", signIns() === before);
+  });
+
+  await step("detach", async () => {
+    const before = signIns();
+    await click(...Object.values(await tabBox("Via 1Password")));
+    const from = log.length;
+    await choose("Via 1Password", "Move to new window");
+    const sshWindow = await until("new window", () => newWindow());
+    await until("terminal contents", async () => (await screen()).includes("typed left"));
+    check("Detach: a terminal keeps its contents", (await screen()).includes("SSH-READY"));
+    await until("focus", () => js(`document.activeElement?.tagName === "TEXTAREA"`));
+    await text(" and here");
+    await until("typing in the new window", async () => (await screen()).includes("typed left and here"));
+    await until("terminal size", () => /ssh resize/.test(log.slice(from)));
+    check("Detach: typing carries on in the new window", true);
+    await shot("10-detached-ssh");
+
+    // Move it back in the middle of a flood of output.
+    await text("F");
+    await until("flood under way", async () => (await screen()).includes("flood line"));
+    await choose("Via 1Password", "Move to main window");
+    ws = mainWindow;
+    await until("flood to finish", async () => (await screen()).includes("FLOOD-DONE"), 30000);
+    const lines = [...(await screen()).matchAll(/flood line (\d+) -{24}/g)].map((m) => Number(m[1]));
+    check("Detach: moving back in the middle of heavy output loses nothing", lines.length > 10 && lines.at(-1) === 59999 && lines.every((n, i) => !i || n === lines[i - 1] + 1), `lines ${lines[0]} to ${lines.at(-1)}`);
+    await until("empty window to close", async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1);
+    check("Detach: the emptied window closes itself", sshWindow.readyState !== undefined);
+
+    await dragTab("Older RDP", -80, 200);
+    await until("RDP window", () => newWindow());
+    await until("desktop in its window", async () => (await js(`!!document.querySelector("canvas")?.width`)) && (await desktopBox().then((b) => Math.abs(b.cw - b.pw) < 2 && Math.abs(b.ch - b.ph) < 2)) && (await goodPicture()));
+    check("Detach: dragging a tab out of the window detaches a desktop", (await desktopBox()).cursor.includes("url("), JSON.stringify(await desktopBox()).slice(0, 110));
+    const b = await desktopBox();
+    await click(b.x + b.w * 0.7, b.y + b.h * 0.8);
+    await until("click marker", async () => near(await pixel(0.69, 0.8), "0,0,0"));
+    check("Detach: the mouse works there", true);
+    await shot("11-detached-rdp");
+
+    check("Detach: window is named after its tab", (await closeWindow("Older RDP")) === "True");
+    ws = mainWindow;
+    await until("tab to come back", async () => (await tabNames()).join().includes("Older RDP"));
+    await until("picture back in the main window", goodPicture);
+    check("Detach: closing that window brings the tab back, still connected", signIns() === before);
+  });
+
   await step("close", async () => {
     await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
     await openNode("rdp");
@@ -332,6 +452,24 @@ try {
     await until("cancelled", async () => (await notice()).includes("Cancelled"));
     check("Cancelling a prompt ends the session with a way to reconnect", (await notice()).includes("Reconnect"));
     await shot("6-cancelled");
+  });
+  await step("quit", async () => {
+    await openNode("tel");
+    await until("banner", async () => (await screen()).includes("TELNET-READY"));
+    await choose("Test Telnet", "Move to new window");
+    await until("window", () => newWindow());
+    await until("contents", async () => (await screen()).includes("TELNET-READY"));
+    ws = mainWindow;
+    await closeWindow("Session Manager");
+    await until("question", async () => (await dialog()).includes("The other window closes too"));
+    await button("Cancel");
+    await until("dialog to go", async () => (await dialog()) === "");
+    check("Quit: asks before closing other windows", (await js("innerWidth")) > 0);
+    await closeWindow("Session Manager");
+    await until("dialog", async () => (await dialog()).includes("Close Session Manager?"));
+    const exited = new Promise((r) => child.once("exit", () => r(true)));
+    button("Close all").catch(() => {});
+    check("Quit: closes everything", await Promise.race([exited, sleep(8000)]));
   });
   check("No errors in the UI console", errors.length === 0, errors.slice(0, 3).join(" | "));
 } catch (e) {

@@ -400,7 +400,10 @@ pub async fn run(
     .build();
     let mut keys = Database::new();
     let mut dirty: Vec<Rect> = Vec::new();
-    let mut in_flight = 0;
+    let mut in_flight = 0usize;
+    // The last pointer sent, for the next window to show this session.
+    let mut pointer: Vec<u8> = POINTER_DEFAULT.to_le_bytes().into();
+    let mut current_scale = scale;
     let mut redraw = (
         connection.refresh_rect_support,
         connection.suppress_output_support,
@@ -441,7 +444,18 @@ pub async fn run(
                     Vec::new()
                 }
                 Some(SessionCommand::Ack(_)) => {
-                    in_flight -= 1;
+                    in_flight = in_flight.saturating_sub(1);
+                    Vec::new()
+                }
+                Some(SessionCommand::Attached) => {
+                    in_flight = 0;
+                    dirty = vec![Rect {
+                        left: 0,
+                        top: 0,
+                        right: image.width() - 1,
+                        bottom: image.height() - 1,
+                    }];
+                    io.data(pointer.clone())?;
                     Vec::new()
                 }
                 Some(SessionCommand::Input(_)) => Vec::new(),
@@ -452,8 +466,14 @@ pub async fn run(
         // Servers that can't resize never take this. The UI scales the picture instead.
         if let Some((size, scale)) = resize {
             let (width, height) = (size.width.into(), size.height.into());
-            if let Some(frame) = stage.encode_resize(width, height, Some(scale.into()), None) {
+            let unchanged =
+                (size.width, size.height, scale) == (image.width(), image.height(), current_scale);
+            if unchanged {
                 resize = None;
+            } else if let Some(frame) = stage.encode_resize(width, height, Some(scale.into()), None)
+            {
+                resize = None;
+                current_scale = scale;
                 outputs.push(ActiveStageOutput::ResponseFrame(frame.map_err(fail)?));
             }
         }
@@ -498,10 +518,17 @@ pub async fn run(
                 ActiveStageOutput::GraphicsUpdate(region) if !precise => {
                     add_dirty(&mut dirty, region.into());
                 }
-                ActiveStageOutput::PointerBitmap(pointer) => io.data(encode_pointer(&pointer))?,
-                ActiveStageOutput::PointerHidden => io.data(POINTER_HIDDEN.to_le_bytes().into())?,
+                ActiveStageOutput::PointerBitmap(image) => {
+                    pointer = encode_pointer(&image);
+                    io.data(pointer.clone())?;
+                }
+                ActiveStageOutput::PointerHidden => {
+                    pointer = POINTER_HIDDEN.to_le_bytes().into();
+                    io.data(pointer.clone())?;
+                }
                 ActiveStageOutput::PointerDefault => {
-                    io.data(POINTER_DEFAULT.to_le_bytes().into())?
+                    pointer = POINTER_DEFAULT.to_le_bytes().into();
+                    io.data(pointer.clone())?;
                 }
                 ActiveStageOutput::DeactivateAll => {
                     // The server is changing the desktop, usually after a resize.
