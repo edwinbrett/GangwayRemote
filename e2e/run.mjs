@@ -1,4 +1,4 @@
-// Drives the real Session Manager window over the WebView2 debug port.
+// Drives the real Gangway Remote window over the WebView2 debug port.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import net from "node:net";
@@ -47,7 +47,7 @@ const until = async (what, fn, ms = 10000) => {
   }
 };
 
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, SESSION_MANAGER_DATA_DIR: dataDir, SESSION_MANAGER_DOWNLOADS: places.downloads, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
+const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, GANGWAY_DOWNLOADS: places.downloads, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333", WEBVIEW2_USER_DATA_FOLDER: path.join(out, "wv") }, stdio: "ignore" });
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -672,13 +672,13 @@ try {
     await until("window", () => newWindow());
     await until("contents", async () => (await screen()).includes("TELNET-READY"));
     ws = mainWindow;
-    await closeWindow("Session Manager");
+    await closeWindow("Gangway Remote");
     await until("question", async () => (await dialog()).includes("The other window closes too"));
     await button("Cancel");
     await until("dialog to go", async () => (await dialog()) === "");
     check("Quit: asks before closing other windows", (await js("innerWidth")) > 0);
-    await closeWindow("Session Manager");
-    await until("dialog", async () => (await dialog()).includes("Close Session Manager?"));
+    await closeWindow("Gangway Remote");
+    await until("dialog", async () => (await dialog()).includes("Close Gangway Remote?"));
     const exited = new Promise((r) => child.once("exit", () => r(true)));
     button("Close all").catch(() => {});
     check("Quit: closes everything", await Promise.race([exited, sleep(8000)]));

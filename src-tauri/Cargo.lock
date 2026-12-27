@@ -1739,6 +1739,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "gangway-remote"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "clipboard-win",
+ "futures-util",
+ "image",
+ "ironrdp",
+ "ironrdp-cliprdr",
+ "ironrdp-core",
+ "ironrdp-egfx",
+ "ironrdp-egfx-native",
+ "ironrdp-tls",
+ "ironrdp-tokio",
+ "roxmltree",
+ "russh",
+ "russh-sftp",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tokio",
+ "uuid",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "gdk"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5034,38 +5066,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198"
 dependencies = [
  "stable_deref_trait",
-]
-
-[[package]]
-name = "session-manager"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "clipboard-win",
- "futures-util",
- "image",
- "ironrdp",
- "ironrdp-cliprdr",
- "ironrdp-core",
- "ironrdp-egfx",
- "ironrdp-egfx-native",
- "ironrdp-tls",
- "ironrdp-tokio",
- "roxmltree",
- "russh",
- "russh-sftp",
- "serde",
- "serde_json",
- "sha2",
- "socket2",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tokio",
- "uuid",
- "zeroize",
- "zip",
 ]
 
 [[package]]

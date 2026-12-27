@@ -1,8 +1,42 @@
 //! Loads and saves JSON files, replacing them atomically so a crash can't truncate them.
 
-use std::{fs, io, io::Write, path::PathBuf};
+use std::{
+    fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use serde::{de::DeserializeOwned, Serialize};
+
+/// Copies the files of an older version to its new folder, once, and says which folder to use.
+/// `main` goes last, so a copy that was cut short is made again. If copying fails, the old folder
+/// stays in use rather than showing an empty list.
+pub fn carry_over(old: PathBuf, new: PathBuf, main: &str) -> PathBuf {
+    if new.join(main).exists() || !old.join(main).exists() {
+        return new;
+    }
+    let copy = |from: &Path, name: &std::ffi::OsStr| -> io::Result<()> {
+        let temp = new.join("copying.tmp");
+        fs::copy(from, &temp)?;
+        fs::rename(&temp, new.join(name))
+    };
+    let copy_all = || -> io::Result<()> {
+        fs::create_dir_all(&new)?;
+        for entry in fs::read_dir(&old)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let text = name.to_string_lossy();
+            if text != main && (text.ends_with(".json") || text.ends_with(".json.bak")) {
+                copy(&entry.path(), &name)?;
+            }
+        }
+        copy(&old.join(main), main.as_ref())
+    };
+    match copy_all() {
+        Ok(()) => new,
+        Err(_) => old,
+    }
+}
 
 pub struct Store {
     dir: PathBuf,
@@ -48,6 +82,42 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carries_an_older_versions_files_over_once() {
+        let dir = std::env::temp_dir().join(format!("sm-carry-{}", uuid::Uuid::new_v4()));
+        let (old, new) = (dir.join("old"), dir.join("new"));
+        let carry = || carry_over(old.clone(), new.clone(), "a.json");
+        let read = |folder: &Path, name: &str| fs::read_to_string(folder.join(name)).unwrap();
+        // Nothing to bring.
+        assert_eq!(carry(), new);
+        assert!(!new.exists());
+
+        fs::create_dir_all(&old).unwrap();
+        for name in ["a.json", "a.json.bak", "hosts.json", "a.json.tmp"] {
+            fs::write(old.join(name), name).unwrap();
+        }
+        // Interrupted before the main file.
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("hosts.json"), "part").unwrap();
+        assert_eq!(carry(), new);
+        for name in ["a.json", "a.json.bak", "hosts.json"] {
+            assert_eq!(read(&new, name), name);
+            assert_eq!(read(&old, name), name);
+        }
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 3);
+
+        // Later changes are never overwritten.
+        fs::write(new.join("a.json"), "changed").unwrap();
+        assert_eq!(carry(), new);
+        assert_eq!(read(&new, "a.json"), "changed");
+
+        // The new folder can't be made, as a file has its name.
+        let blocked = dir.join("blocked");
+        fs::write(&blocked, "").unwrap();
+        assert_eq!(carry_over(old.clone(), blocked, "a.json"), old);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn round_trips_and_reports_damage() {

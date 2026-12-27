@@ -813,7 +813,7 @@ pub async fn files_download(
     folder: Option<PathBuf>,
 ) -> Result<(), String> {
     let files = files(&app, &id)?;
-    let folder = match (folder, std::env::var_os("SESSION_MANAGER_DOWNLOADS")) {
+    let folder = match (folder, std::env::var_os("GANGWAY_DOWNLOADS")) {
         (Some(folder), _) => folder,
         (None, Some(folder)) => folder.into(),
         (None, None) => app

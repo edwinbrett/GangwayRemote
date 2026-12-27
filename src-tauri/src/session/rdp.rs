@@ -108,7 +108,7 @@ fn config(
         monitor_extended_layout: None,
         relative_mouse_input: false,
         client_build: 0,
-        client_name: "SessionManager".into(),
+        client_name: "GangwayRemote".into(),
         keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,

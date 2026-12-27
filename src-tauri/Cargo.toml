@@ -1,11 +1,11 @@
 [package]
-name = "session-manager"
+name = "gangway-remote"
 version = "0.1.0"
 description = "Remote session manager for RDP, SSH and Telnet"
 edition = "2021"
 
 [lib]
-name = "session_manager_lib"
+name = "gangway_remote_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

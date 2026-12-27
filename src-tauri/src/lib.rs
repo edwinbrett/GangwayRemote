@@ -22,6 +22,8 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 const DOCUMENT_FILE: &str = "connections.json";
+/// From when the app was called Session Manager.
+const OLD_IDENTIFIER: &str = "app.sessionmanager.desktop";
 
 struct CurrentDocument(Mutex<Document>);
 
@@ -315,9 +317,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // The override keeps test data away from real connections.
-            let dir = match std::env::var_os("SESSION_MANAGER_DATA_DIR") {
+            let dir = match std::env::var_os("GANGWAY_DATA_DIR") {
                 Some(dir) => dir.into(),
-                None => app.path().app_config_dir()?,
+                None => {
+                    let dir = app.path().app_config_dir()?;
+                    store::carry_over(dir.with_file_name(OLD_IDENTIFIER), dir, DOCUMENT_FILE)
+                }
             };
             app.manage(Store::new(dir)?);
             app.manage(CurrentDocument(Mutex::default()));
@@ -368,5 +373,5 @@ pub fn run() {
             answer_prompt,
         ])
         .run(tauri::generate_context!())
-        .expect("Session Manager failed to start");
+        .expect("Gangway Remote failed to start");
 }

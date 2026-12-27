@@ -1,4 +1,4 @@
-# Session Manager
+# Gangway Remote
 
 A desktop app for RDP, SSH and Telnet sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
 
@@ -17,7 +17,7 @@ Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.
 End-to-end tests (Windows) drive the real window against local SSH, Telnet and RDP servers and a stand-in `op`. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
 ```
-node e2e/run.mjs src-tauri/target/debug/session-manager.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
+node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
 ```
 
 Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one.
@@ -66,7 +66,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/trust.rs` | Remembered SSH host keys and RDP certificates |
 | `src-tauri/src/session/` | One module per protocol, plus reconnecting, files over SFTP and the RDP clipboard. Each session runs on its own thread |
 
-Connections are saved in the system's app config folder (`%APPDATA%\app.sessionmanager.desktop` on Windows). Set `SESSION_MANAGER_DATA_DIR` to use another folder, for example when testing.
+Connections are saved in the system's app config folder (`%APPDATA%\app.gangwayremote.desktop` on Windows). The app used to be called Session Manager: on its first start it copies connections and trusted servers from that version's folder, and leaves the originals there. Set `GANGWAY_DATA_DIR` to use another folder, for example when testing.
 
 ## Limits
 

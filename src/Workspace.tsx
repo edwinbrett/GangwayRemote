@@ -415,7 +415,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, children }: 
         </Dialog>
       )}
       {closing > 0 && (
-        <Dialog title="Close Session Manager?" onCancel={() => setClosing(0)} onSubmit={() => getCurrentWindow().destroy()}>
+        <Dialog title="Close Gangway Remote?" onCancel={() => setClosing(0)} onSubmit={() => getCurrentWindow().destroy()}>
           <p>{closing === 1 ? "The other window closes too, and its sessions end." : `The ${closing} other windows close too, and their sessions end.`}</p>
           <footer>
             <button type="button" autoFocus onClick={() => setClosing(0)}>

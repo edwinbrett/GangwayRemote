@@ -133,7 +133,7 @@ impl Document {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.version > DOCUMENT_VERSION {
-            return Err("This file was saved by a newer version of Session Manager.".into());
+            return Err("This file was saved by a newer version of Gangway Remote.".into());
         }
         let mut ids = HashSet::new();
         for node in &self.nodes {

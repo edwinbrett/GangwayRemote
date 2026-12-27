@@ -18,7 +18,7 @@ pub struct Handoffs(Mutex<HashMap<String, Vec<Value>>>);
 
 fn open_window(app: &AppHandle, label: &str, at_cursor: bool) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title("Session Manager")
+        .title("Gangway Remote")
         .inner_size(1000.0, 700.0)
         .min_inner_size(480.0, 320.0)
         .visible(false)
