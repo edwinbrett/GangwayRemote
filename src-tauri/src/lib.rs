@@ -190,7 +190,7 @@ async fn run_session(
     }
     let mut credentials = match node.kind {
         NodeKind::Folder => return Err("Folders can't be opened.".into()),
-        NodeKind::Telnet => None,
+        NodeKind::Telnet | NodeKind::Serial => None,
         NodeKind::Ssh | NodeKind::Rdp | NodeKind::Vnc => {
             let name = if node.name.is_empty() {
                 &node.host
@@ -205,6 +205,9 @@ async fn run_session(
     let mut policy = retry::Policy::default();
     loop {
         let result = match &mut credentials {
+            None if node.kind == NodeKind::Serial => {
+                session::serial::run(node.host.trim(), &node.serial, io, commands).await
+            }
             None => session::telnet::run(&mut route, &mut screen, io, commands).await,
             Some(credentials) if node.kind == NodeKind::Ssh => {
                 let tunnels = &node.tunnels;
@@ -232,7 +235,12 @@ async fn run_session(
         let Some(delay) = delay else {
             return Err(failure.message);
         };
-        if connected.is_some() && matches!(node.kind, NodeKind::Ssh | NodeKind::Telnet) {
+        if connected.is_some()
+            && matches!(
+                node.kind,
+                NodeKind::Ssh | NodeKind::Telnet | NodeKind::Serial
+            )
+        {
             io.data(RESET_TERMINAL.into())?;
         }
         io.event(SessionEvent::Waiting {
@@ -343,6 +351,16 @@ fn session_resize(id: String, width: u16, height: u16, scale: u16, sessions: Sta
 }
 
 #[tauri::command]
+fn session_break(id: String, sessions: State<Sessions>) {
+    sessions.send(&id, SessionCommand::Break);
+}
+
+#[tauri::command]
+async fn serial_ports() -> Vec<String> {
+    session::serial::ports()
+}
+
+#[tauri::command]
 fn session_retry(id: String, sessions: State<Sessions>) {
     sessions.send(&id, SessionCommand::Retry);
 }
@@ -437,6 +455,8 @@ pub fn run() {
             session_ack,
             session_desktop_input,
             session_input_bytes,
+            session_break,
+            serial_ports,
             clipboard_text,
             hold_session,
             attach_session,

@@ -66,7 +66,8 @@ export function App() {
   const quickConnect = (kind: QuickKind) => {
     const { host, port, username } = address!;
     const node = api.newNode(kind, null);
-    localStorage.setItem("quickKind", kind);
+    // Only an address says that it is a serial port, so it is no guess for the next one.
+    if (kind !== "serial") localStorage.setItem("quickKind", kind);
     setFilter("");
     workspace.current!.open({ ...node, name: username ? `${username}@${host}` : host, host, port, credential: { ...node.credential, mode: "prompt", username }, quick: true });
   };

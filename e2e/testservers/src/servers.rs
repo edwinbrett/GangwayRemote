@@ -142,6 +142,43 @@ impl server::Handler for Ssh {
     }
 }
 
+/// The console of a virtual machine, for serial sessions. X breaks the connection.
+#[cfg(windows)]
+async fn console() {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    const PIPE: &str = r"\\.\pipe\gangway-test-console";
+    // One at a time, like a port.
+    let mut c = ServerOptions::new().max_instances(1).create(PIPE).unwrap();
+    loop {
+        c.connect().await.unwrap();
+        println!("console opened");
+        let mut b = [0u8; 512];
+        'open: while let Ok(n) = c.read(&mut b).await {
+            if n == 0 {
+                break;
+            }
+            println!("console got {:?}", String::from_utf8_lossy(&b[..n]));
+            for byte in &b[..n] {
+                let reply: Vec<u8> = match byte {
+                    b'X' => break 'open,
+                    b'\r' => b"\r\nswitch> ".to_vec(),
+                    b'F' => {
+                        let mut flood: Vec<u8> = (0..20_000).flat_map(|i| format!("log line {i:05}\r\n").into_bytes()).collect();
+                        flood.extend(b"LOG-DONE\r\n");
+                        flood
+                    }
+                    other => vec![*other],
+                };
+                if c.write_all(&reply).await.is_err() {
+                    break 'open;
+                }
+            }
+        }
+        println!("console closed");
+        c.disconnect().unwrap();
+    }
+}
+
 async fn telnet() {
     let l = TcpListener::bind("127.0.0.1:2323").await.unwrap();
     loop {
@@ -323,6 +360,8 @@ pub async fn run() -> anyhow::Result<()> {
     let l = TcpListener::bind("127.0.0.1:2222").await?;
     tokio::spawn(async move { Ssh::default().run_on_socket(Arc::new(cfg), &l).await.unwrap() });
     tokio::spawn(telnet());
+    #[cfg(windows)]
+    tokio::spawn(console());
     tokio::spawn(async { crate::agent::run().await.unwrap() });
 
     let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;

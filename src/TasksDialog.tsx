@@ -38,7 +38,7 @@ export function TasksDialog({ tasks, places, onSave, onClose }: {
     const sorted = [...tasks].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     return (
       <Dialog key="list" title="Tasks" onCancel={onClose} onSubmit={onClose}>
-        <p className="muted">Saved commands to run in SSH and Telnet sessions.</p>
+        <p className="muted">Saved commands to run in SSH, Telnet and serial sessions.</p>
         {sorted.length > 0 && (
           <ul className="tasks">
             {sorted.map((task) => (
@@ -99,7 +99,7 @@ export function TasksDialog({ tasks, places, onSave, onClose }: {
       <label>
         Offer it on
         <select value={draft.scope ?? ""} onChange={(e) => set({ scope: e.target.value || null })}>
-          <option value="">Every SSH and Telnet connection</option>
+          <option value="">Every SSH, Telnet and serial connection</option>
           <optgroup label="Everything in a folder">{choices(true)}</optgroup>
           <optgroup label="One connection">{choices(false)}</optgroup>
         </select>

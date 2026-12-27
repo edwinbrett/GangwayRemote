@@ -3,7 +3,7 @@ import * as api from "./api";
 import { folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
 
-const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC" };
+const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial" };
 
 /** Every folder except the node itself and anything inside it. */
 function folderChoices(nodes: api.Node[], self: string) {
@@ -32,6 +32,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
     setDraft((d) => ({ ...d, credential: { ...d.credential, ...change } }));
   const { credential } = draft;
   const isFolder = draft.kind === "folder";
+  const isSerial = draft.kind === "serial";
   const showKey = draft.kind === "ssh" || isFolder;
   const inherited = folderJump(nodes, draft);
   const servers = nodes
@@ -61,7 +62,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
       {!isFolder && (
         <fieldset className="segments">
           <legend>Type</legend>
-          {(["rdp", "vnc", "ssh", "telnet"] as const).map((kind) => (
+          {(["rdp", "vnc", "ssh", "telnet", "serial"] as const).map((kind) => (
             <label key={kind}>
               <input type="radio" name="kind" checked={draft.kind === kind} onChange={() => set({ kind })} />
               {KIND_LABEL[kind]}
@@ -69,7 +70,8 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
           ))}
         </fieldset>
       )}
-      {!isFolder && (
+      {isSerial && <SerialPort name={draft.host} serial={draft.serial} onName={(host) => set({ host })} onChange={(change) => set({ serial: { ...draft.serial, ...change } })} />}
+      {!isFolder && !isSerial && (
         <div className="row">
           <label className="grow">
             Host name or IP address
@@ -99,7 +101,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         </label>
       </div>
 
-      <label>
+      {!isSerial && <label>
         Jump host
         {/* Without a folder there is nothing to inherit, so both ways to say "none" are the same. */}
         <select value={draft.jump ?? (draft.parentId ? "inherit" : "")} onChange={(e) => set({ jump: e.target.value === "inherit" ? null : e.target.value })}>
@@ -111,9 +113,9 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
             </option>
           ))}
         </select>
-      </label>
+      </label>}
 
-      {draft.kind !== "telnet" && (
+      {draft.kind !== "telnet" && !isSerial && (
         <>
           <label>
             Credentials
@@ -214,6 +216,66 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         <button className="primary">Save</button>
       </footer>
     </Dialog>
+  );
+}
+
+const SPEEDS = [9600, 19200, 38400, 57600, 115200];
+
+function SerialPort({ name, serial, onName, onChange }: { name: string; serial: api.Serial; onName: (name: string) => void; onChange: (change: Partial<api.Serial>) => void }) {
+  const [ports, setPorts] = useState<string[] | null>(null);
+  useEffect(() => {
+    let current = true;
+    api.serialPorts().then((found) => current && setPorts(found), () => {});
+    return () => {
+      current = false;
+    };
+  }, []);
+  return (
+    <>
+      <div className="row">
+        <label className="grow">
+          Serial port
+          <input required autoFocus spellCheck={false} list="serial-ports" placeholder={ports?.[0] ?? "COM3"} value={name} onChange={(e) => onName(e.target.value)} />
+          <datalist id="serial-ports">{ports?.map((p) => <option key={p} value={p} />)}</datalist>
+        </label>
+        <label className="speed">
+          Speed (baud)
+          <input type="number" required min={50} max={4000000} list="serial-speeds" value={serial.baud || ""} onChange={(e) => onChange({ baud: Number(e.target.value) })} />
+          <datalist id="serial-speeds">{SPEEDS.map((s) => <option key={s} value={s} />)}</datalist>
+        </label>
+      </div>
+      {ports && <p className="muted">{ports.length ? `Found on this computer: ${ports.join(", ")}.` : "No serial ports found on this computer right now."}</p>}
+      <div className="row serial">
+        <label>
+          Data bits
+          <select value={serial.dataBits} onChange={(e) => onChange({ dataBits: Number(e.target.value) })}>
+            {[8, 7, 6, 5].map((n) => <option key={n}>{n}</option>)}
+          </select>
+        </label>
+        <label>
+          Parity
+          <select value={serial.parity} onChange={(e) => onChange({ parity: e.target.value as api.Serial["parity"] })}>
+            <option value="none">None</option>
+            <option value="odd">Odd</option>
+            <option value="even">Even</option>
+          </select>
+        </label>
+        <label>
+          Stop bits
+          <select value={serial.stopBits} onChange={(e) => onChange({ stopBits: Number(e.target.value) })}>
+            {[1, 2].map((n) => <option key={n}>{n}</option>)}
+          </select>
+        </label>
+        <label className="grow">
+          Flow control
+          <select value={serial.flow} onChange={(e) => onChange({ flow: e.target.value as api.Serial["flow"] })}>
+            <option value="none">None</option>
+            <option value="xonxoff">XON/XOFF</option>
+            <option value="rtscts">RTS/CTS</option>
+          </select>
+        </label>
+      </div>
+    </>
   );
 }
 

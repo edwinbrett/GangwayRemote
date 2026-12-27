@@ -26,6 +26,11 @@ test("offers every protocol unless one is named", () => {
   assert.deepEqual(parseAddress("telnet://srv").kinds, ["telnet"]);
 });
 
+test("knows a serial port by its name", () => {
+  for (const [text, host] of [["com3", "com3"], ["serial://COM12", "COM12"], ["/dev/ttyUSB0", "/dev/ttyUSB0"], ["\\\\.\\pipe\\my vm", "\\\\.\\pipe\\my vm"]]) assert.deepEqual(parseAddress(text), { kinds: ["serial"], host, port: null, username: "" });
+  assert.equal(parseAddress("com3.example.test").kinds[0], "rdp");
+});
+
 test("refuses what can't be an address", () => {
   for (const text of ["", "two words", "@srv", "srv:", "srv:0", "srv:70000", "srv:abc", "-srv", "a b@srv", "http://srv"]) assert.equal(parseAddress(text), null, text);
 });

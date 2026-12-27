@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc";
+export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc" | "serial";
 export type CredentialMode = "inherit" | "prompt" | "onepassword";
 
 export interface Credential {
@@ -21,6 +21,7 @@ export interface Node {
   parentId: string | null;
   name: string;
   kind: Kind;
+  /** For a serial connection, the port's name. */
   host: string;
   port: number | null;
   credential: Credential;
@@ -33,8 +34,18 @@ export interface Node {
   jump: string | null;
   /** SSH only. */
   tunnels: Tunnel[];
+  serial: Serial;
   /** From quick connect, and not saved. */
   quick?: true;
+}
+
+/** How a serial port is set up. The other end has to be set the same. */
+export interface Serial {
+  baud: number;
+  dataBits: number;
+  parity: "none" | "odd" | "even";
+  stopBits: number;
+  flow: "none" | "xonxoff" | "rtscts";
 }
 
 /** A port on this computer that leads to `host:port` as the SSH server sees it. */
@@ -116,10 +127,10 @@ export type DesktopInput =
 
 export type Answer = { text: string } | { confirm: boolean } | null;
 
-export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23, vnc: 5900 };
+export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23, vnc: 5900, serial: 0 };
 
 /** Shown next to a connection's name. */
-export const badge = (kind: Kind) => (kind === "telnet" ? "TEL" : kind.toUpperCase());
+export const badge = (kind: Kind) => (kind === "telnet" ? "TEL" : kind === "serial" ? "COM" : kind.toUpperCase());
 export const isDesktop = (kind: Kind) => kind === "rdp" || kind === "vnc";
 
 export const newNode = (kind: Kind, parentId: string | null): Node => ({
@@ -136,6 +147,7 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   autoReconnect: true,
   jump: null,
   tunnels: [],
+  serial: { baud: 9600, dataBits: 8, parity: "none", stopBits: 1, flow: "none" },
 });
 
 export const loadDocument = () => invoke<Document>("load_document");
@@ -170,6 +182,9 @@ export interface AgentKey {
   fingerprint: string;
   name: string;
 }
+export const sessionBreak = (id: string) => invoke("session_break", { id });
+/** Names of the ports on this computer. */
+export const serialPorts = () => invoke<string[]>("serial_ports");
 /** Each character is one byte. */
 export const sessionInputBytes = (id: string, data: string) => invoke("session_input_bytes", { id, data });
 /** Null if there is no text on it. */

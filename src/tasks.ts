@@ -1,6 +1,6 @@
 import type { Kind, Node, Task } from "./api";
 
-export const hasTerminal = (kind: Kind) => kind === "ssh" || kind === "telnet";
+export const hasTerminal = (kind: Kind) => kind === "ssh" || kind === "telnet" || kind === "serial";
 
 /** The tasks for a connection: those for it, for a folder it is in, and for everything. */
 export function tasksFor(tasks: Task[], nodes: Node[], node: Node): Task[] {

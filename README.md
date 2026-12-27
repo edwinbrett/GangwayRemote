@@ -3,7 +3,7 @@
   <img src="src/assets/logo-on-light.svg" alt="Gangway Remote" width="420">
 </picture>
 
-A desktop app for RDP, VNC, SSH and Telnet sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
+A desktop app for RDP, VNC, SSH, Telnet and serial sessions, with credentials from 1Password. Built with Rust, Tauri 2, IronRDP and russh.
 
 ## Run it
 
@@ -39,7 +39,7 @@ With **Any key the server accepts**, at most five keys are tried, since servers 
 
 ## Quick connect
 
-Type an address in the search box to connect without saving: `server`, `user@server:2222`, `ssh://server` or `[2001:db8::1]:3389`. Enter uses the protocol you used last, unless the address or port says otherwise. Right-click the tab to save the connection.
+Type an address in the search box to connect without saving: `server`, `user@server:2222`, `ssh://server` or `[2001:db8::1]:3389`. `COM3` or `/dev/ttyUSB0` opens a serial port at 9600 baud. Enter uses the protocol you used last, unless the address or port says otherwise. Right-click the tab to save the connection.
 
 ## Jump hosts
 
@@ -55,6 +55,14 @@ Signs in with a VNC password, with a Mac's own user name and password (Screen Sh
 
 Keys are sent as the characters they type here, whatever the keyboard layout on the server. **View only** in the connection watches without sending keys, mouse or clipboard. The desktop keeps the server's size and shrinks to fit the pane.
 
+## Serial
+
+For consoles of switches, routers and other devices on a serial port or USB adapter. Enter the port, such as `COM3` on Windows, `/dev/ttyUSB0` on Linux or `/dev/cu.usbserial-1` on macOS, and the speed and other settings that the device uses. Most use 9600 or 115200 baud with the other settings left alone. Text that looks garbled means that the speed is wrong. If nothing appears, press Enter.
+
+**Break**, at the right of the tab strip, sends a break signal, which many devices need to reach their boot menu or recover a password. If a USB adapter is unplugged, the session reconnects when it comes back.
+
+On Windows, the console of a virtual machine works too: enter its named pipe, such as `\\.\pipe\myvm`. For Hyper-V, Gangway Remote has to run as administrator.
+
 ## Tunnels
 
 An SSH connection can open ports on this computer that lead to places its server can reach, such as a database or an internal web page. Add them under **Tunnels** in the connection: with 15432 → `db.internal` 5432, a program here that connects to `localhost:15432` reaches the database. They open when the session connects, also after a reconnect, and close with it.
@@ -69,7 +77,7 @@ When a working connection drops, the tab counts down and connects again by itsel
 
 ## Tasks
 
-A task is one or more saved commands. Add them under **Tasks** in the gear menu, and offer each one on every SSH and Telnet connection, on everything in a folder, or on a single connection. Run them from **Tasks** at the right of a session's tab strip or from the tab's menu. Right-clicking an SSH connection in the list can connect and run one as soon as the shell is ready.
+A task is one or more saved commands. Add them under **Tasks** in the gear menu, and offer each one on every SSH, Telnet and serial connection, on everything in a folder, or on a single connection. Run them from **Tasks** at the right of a session's tab strip or from the tab's menu. Right-clicking an SSH connection in the list can connect and run one as soon as the shell is ready.
 
 The commands are typed into the terminal, followed by Enter, so whatever is in the foreground there gets them, after anything already typed on the line. A reconnect doesn't run them again. They are saved as plain text, so leave passwords out.
 
@@ -79,7 +87,7 @@ Right-click or Ctrl+V pastes. Ctrl+C copies while text is selected, and otherwis
 
 ## Broadcast input
 
-With two or more SSH or Telnet sessions in a window, **Broadcast** at the right of the tab strip types in several of them at once. It starts with the ones on screen, and you can add others. What you type or paste in any of them goes to all, and a task run in one runs in all. Sessions that take part have an orange border and tab, and **Stop broadcast** ends it with one click.
+With two or more SSH, Telnet or serial sessions in a window, **Broadcast** at the right of the tab strip types in several of them at once. It starts with the ones on screen, and you can add others. What you type or paste in any of them goes to all, and a task run in one runs in all. Sessions that take part have an orange border and tab, and **Stop broadcast** ends it with one click.
 
 A session that loses its connection or moves to another window leaves the broadcast, and doesn't rejoin by itself. Mouse clicks aren't copied.
 
@@ -93,7 +101,7 @@ Downloads go to your Downloads folder and never replace a file there: a second `
 
 **Import from Royal TS or .rdp**, under the gear, reads `.rdp` files and Royal TS documents (`.rtsz`, `.rtsx`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
 
-Passwords don't: both kinds of file encrypt them, and this app only keeps `op://` references. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Web, serial and other kinds of connection are listed as left out. VNC connections also keep their view only and clipboard settings.
+Passwords don't: both kinds of file encrypt them, and this app only keeps `op://` references. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Web and other kinds of connection are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings.
 
 ## Panes and windows
 
@@ -125,4 +133,5 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 - The RDP clipboard carries plain text and images, not files or formatted text. Turn it off per connection for servers you don't trust: they can read whatever you copy while their desktop has the focus.
 - H.264 for RDP is decoded by Windows itself. On macOS and Linux, servers fall back to RemoteFX.
 - VNC doesn't do RealVNC's or UltraVNC's own sign-in, encryption without a certificate, or resizing the server's desktop to the window. Its clipboard carries only text in Western European characters; others arrive as question marks.
+- A serial line can't tell the device how large the terminal is, so full-screen programs assume 80 by 24 unless you set it there, for example with `stty rows 40 cols 120`.
 - Telnet is unencrypted, and signs in through the terminal rather than with saved credentials.

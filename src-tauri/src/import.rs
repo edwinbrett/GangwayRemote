@@ -11,7 +11,7 @@ use std::{
 
 use serde::Serialize;
 
-use crate::model::{CredentialConfig, CredentialMode, Node, NodeKind};
+use crate::model::{CredentialConfig, CredentialMode, Flow, Node, NodeKind, Parity, Serial};
 
 /// Far beyond any real document, but keeps a crafted zip from filling the memory.
 const MAX_DOCUMENT: u64 = 256 << 20;
@@ -91,6 +91,7 @@ fn node(kind: NodeKind, name: &str, parent_id: Option<String>) -> Node {
         auto_reconnect: true,
         jump: None,
         tunnels: Vec::new(),
+        serial: Serial::default(),
     }
 }
 
@@ -274,6 +275,7 @@ fn royal(text: &str) -> Result<Import, String> {
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let (mut passwords, mut gateways, mut lists, mut placeholders) = (0, 0, 0, 0);
     let mut missing = 0;
+    let mut settings = 0;
 
     // `inherited`: an enclosing folder says who signs in.
     let mut credential = |object: &Object, inherited: bool| -> CredentialConfig {
@@ -342,10 +344,7 @@ fn royal(text: &str) -> Result<Import, String> {
                     *skipped.entry("template".into()).or_default() += 1;
                     continue;
                 }
-                "RoyalSSHConnection" if yes(object, "IsSerialPortConnection") => {
-                    *skipped.entry("serial port".into()).or_default() += 1;
-                    continue;
-                }
+                "RoyalSSHConnection" if yes(object, "IsSerialPortConnection") => NodeKind::Serial,
                 "RoyalRDSConnection" => NodeKind::Rdp,
                 "RoyalSSHConnection" if yes(object, "IsTelnetConnection") => NodeKind::Telnet,
                 "RoyalSSHConnection" => NodeKind::Ssh,
@@ -360,7 +359,13 @@ fn royal(text: &str) -> Result<Import, String> {
             // Several addresses may be given, separated by semicolons.
             let uri = get(object, "URI");
             let mut addresses = uri.split(';').map(str::trim).filter(|a| !a.is_empty());
-            let (host, port_in_address) = split_port(addresses.next().unwrap_or_default());
+            let (host, port_in_address) = match kind {
+                NodeKind::Serial => match get(object, "PortName") {
+                    "" => ("COM1".into(), None),
+                    name => (name.into(), None),
+                },
+                _ => split_port(addresses.next().unwrap_or_default()),
+            };
             if host.is_empty() {
                 *skipped.entry("without an address".into()).or_default() += 1;
                 continue;
@@ -375,13 +380,20 @@ fn royal(text: &str) -> Result<Import, String> {
                 .map(plain)
                 .filter(|n| !n.is_empty())
                 .collect();
-            if addresses.next().is_some() {
+            if kind != NodeKind::Serial && addresses.next().is_some() {
                 lists += 1;
                 notes.push(format!("Addresses in Royal TS: {uri}"));
             }
             new.notes = notes.join("\n\n");
             placeholders += usize::from(host.contains('$'));
             new.host = host;
+            if kind == NodeKind::Serial {
+                let (serial, exact) = royal_serial(|name| get(object, name));
+                new.serial = serial;
+                settings += usize::from(!exact);
+                nodes.push(new);
+                continue;
+            }
             let port = get(object, "RDPPort").parse().ok();
             let port = port.filter(|_| kind == NodeKind::Rdp);
             let port = port.or_else(|| {
@@ -433,6 +445,12 @@ fn royal(text: &str) -> Result<Import, String> {
             count(lists, "connection has", "connections have")
         ));
     }
+    if settings > 0 {
+        notes.push(format!(
+            "{} parity, stop bits or flow control that aren't supported. Check the settings.",
+            count(settings, "serial connection uses", "serial connections use")
+        ));
+    }
     if placeholders > 0 {
         notes.push(format!(
             "{} a $placeholder$ in the address, which you need to replace.",
@@ -440,9 +458,54 @@ fn royal(text: &str) -> Result<Import, String> {
         ));
     }
     if nodes.iter().all(|n| n.kind == NodeKind::Folder) {
-        return Err("There are no RDP, SSH, Telnet or VNC connections in this document.".into());
+        return Err(
+            "There are no RDP, VNC, SSH, Telnet or serial connections in this document.".into(),
+        );
     }
     Ok(Import { nodes, notes })
+}
+
+/// The numbers are those of .NET's serial ports. False if something had to be replaced.
+fn royal_serial<'a>(get: impl Fn(&str) -> &'a str) -> (Serial, bool) {
+    let number = |name: &str| get(name).parse::<u32>().ok();
+    let default = Serial::default();
+    let mut exact = true;
+    let mut other = |supported: bool| exact &= supported;
+    let serial = Serial {
+        baud: number("BaudRate")
+            .filter(|b| *b > 0)
+            .unwrap_or(default.baud),
+        data_bits: number("DataBits")
+            .filter(|b| (5..=8).contains(b))
+            .map_or(default.data_bits, |b| b as u8),
+        parity: match number("Parity").unwrap_or(0) {
+            1 => Parity::Odd,
+            2 => Parity::Even,
+            // Mark and space.
+            n => {
+                other(n == 0);
+                Parity::None
+            }
+        },
+        stop_bits: match number("StopBits").unwrap_or(1) {
+            2 => 2,
+            // One and a half.
+            n => {
+                other(n == 1);
+                1
+            }
+        },
+        flow: match number("Handshake").unwrap_or(0) {
+            1 => Flow::XonXoff,
+            // Both at once, of which the wires are the more reliable.
+            n @ 2..=3 => {
+                other(n == 2);
+                Flow::RtsCts
+            }
+            _ => Flow::None,
+        },
+    };
+    (serial, exact)
 }
 
 /// Notes in Royal TS can be HTML. Keeps the words and line breaks.
@@ -605,6 +668,39 @@ mod tests {
         assert!(!everything.contains("QUJDREVG"));
         assert!(everything.contains("1 saved password was not imported"));
         assert!(everything.contains("1 item uses credentials"));
+    }
+
+    #[test]
+    fn reads_serial_ports() {
+        let xml = "<RTSZDocument>
+            <RoyalSSHConnection><ID>1</ID><Name>plain</Name>
+              <IsSerialPortConnection>True</IsSerialPortConnection></RoyalSSHConnection>
+            <RoyalSSHConnection><ID>2</ID><Name>set</Name><PortName>COM7</PortName><URI>old;er</URI>
+              <IsSerialPortConnection>True</IsSerialPortConnection><BaudRate>115200</BaudRate>
+              <DataBits>7</DataBits><Parity>2</Parity><StopBits>2</StopBits><Handshake>1</Handshake></RoyalSSHConnection>
+            <RoyalSSHConnection><ID>3</ID><Name>odd</Name><IsSerialPortConnection>True</IsSerialPortConnection>
+              <Parity>3</Parity><Handshake>3</Handshake></RoyalSSHConnection>
+            </RTSZDocument>";
+        let import = read(xml.as_bytes()).unwrap();
+        document(&import);
+        let plain = find(&import, "plain");
+        assert_eq!(
+            (plain.kind, plain.host.as_str()),
+            (NodeKind::Serial, "COM1")
+        );
+        assert_eq!((&plain.serial, plain.port), (&Serial::default(), None));
+        let set = find(&import, "set");
+        let expected = Serial {
+            baud: 115_200,
+            data_bits: 7,
+            parity: Parity::Even,
+            stop_bits: 2,
+            flow: Flow::XonXoff,
+        };
+        assert_eq!((set.host.as_str(), &set.serial), ("COM7", &expected));
+        assert_eq!(find(&import, "odd").serial.flow, Flow::RtsCts);
+        assert_eq!(import.notes.len(), 1);
+        assert!(import.notes[0].starts_with("1 serial connection uses parity"));
     }
 
     #[test]

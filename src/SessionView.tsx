@@ -16,6 +16,8 @@ export interface Handle {
   release: () => Promise<api.Resume>;
   /** Types commands into the terminal, if it is connected. */
   run: (command: string) => void;
+  /** Sends a break, for serial lines. */
+  sendBreak: () => void;
   /** Takes input that was typed in another terminal, if it is connected. */
   type: (data: string) => void;
 }
@@ -163,6 +165,9 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
       focus: view.focus,
       run: (command) => {
         if (latest.current.state === "connected" && !leaving) view.run(command);
+      },
+      sendBreak: () => {
+        if (latest.current.state === "connected") api.sessionBreak(id);
       },
       type: (data) => {
         if (latest.current.state === "connected" && !leaving) view.type(data);

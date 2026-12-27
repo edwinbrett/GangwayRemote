@@ -363,7 +363,7 @@ pub async fn run(
                     io.data(pointer.clone())?;
                     Vec::new()
                 }
-                Some(SessionCommand::Input(_) | SessionCommand::Retry) => Vec::new(),
+                Some(SessionCommand::Input(_) | SessionCommand::Break | SessionCommand::Retry) => Vec::new(),
                 None => return Ok(()),
             }
         };

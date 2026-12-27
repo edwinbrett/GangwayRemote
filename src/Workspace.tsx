@@ -412,6 +412,19 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                 >
                   Tasks
                 </button>}
+                {front.node.kind === "serial" && (
+                  <button
+                    className="send-break"
+                    title="Send a break signal, which many devices need to reach their boot menu"
+                    onClick={() => {
+                      const handle = handles.current.get(front.id);
+                      handle?.sendBreak();
+                      handle?.focus();
+                    }}
+                  >
+                    Break
+                  </button>
+                )}
                 {front.node.kind === "ssh" && (
                   <button className="show-files" aria-pressed={!!front.files?.open} title="Files on this server" onClick={() => toggleFiles(front.id)}>
                     Files

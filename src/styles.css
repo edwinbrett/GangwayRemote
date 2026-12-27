@@ -151,6 +151,7 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 .row { display: flex; gap: 10px; }
 .grow { flex: 1; min-width: 0; }
 .port { width: 90px; }
+.speed { width: 120px; }
 .tunnels { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; padding: 0; border: 0; }
 .tunnels legend { padding: 0 0 4px; }
 .tunnels .row { align-items: center; align-self: stretch; gap: 6px; }

@@ -1,6 +1,6 @@
 /** Reads what someone types to connect without saving a connection first. */
 
-export type QuickKind = "rdp" | "ssh" | "telnet" | "vnc";
+export type QuickKind = "rdp" | "ssh" | "telnet" | "vnc" | "serial";
 
 export interface Address {
   /** The likeliest first. Only one if the address names it. */
@@ -13,8 +13,13 @@ export interface Address {
 const KINDS: QuickKind[] = ["rdp", "ssh", "telnet", "vnc"];
 const PORTS: Record<number, QuickKind> = { 22: "ssh", 23: "telnet", 3389: "rdp", 5900: "vnc", 5901: "vnc" };
 
+/** `COM3`, `/dev/ttyUSB0` or a virtual machine's `\\.\pipe\name`. */
+const SERIAL = /^(?:serial:\/\/)?(com\d+|\/dev\/[\w./-]+|\\\\\.\\pipe\\.+)$/i;
+
 /** Understands `[ssh://][user@]host[:port]`. IPv6 needs brackets to have a port. */
 export function parseAddress(text: string, preferred: QuickKind = "rdp"): Address | null {
+  const serial = text.trim().match(SERIAL);
+  if (serial) return { kinds: ["serial"], host: serial[1], port: null, username: "" };
   const [, scheme, rest] = text.trim().match(/^(?:(rdp|ssh|telnet|vnc):\/\/)?(.+?)\/?$/i) ?? [];
   if (!rest) return null;
   // User names may contain an @ themselves.
@@ -34,4 +39,4 @@ export function parseAddress(text: string, preferred: QuickKind = "rdp"): Addres
 }
 
 /** True for text that is more likely an address than part of a name. */
-export const looksLikeAddress = (text: string) => /[.:@]/.test(text);
+export const looksLikeAddress = (text: string) => /[.:@]/.test(text) || SERIAL.test(text.trim());

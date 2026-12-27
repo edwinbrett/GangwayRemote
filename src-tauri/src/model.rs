@@ -15,12 +15,14 @@ pub enum NodeKind {
     Ssh,
     Telnet,
     Vnc,
+    /// The port's name is in `host`.
+    Serial,
 }
 
 impl NodeKind {
     pub fn default_port(self) -> u16 {
         match self {
-            NodeKind::Folder => 0,
+            NodeKind::Folder | NodeKind::Serial => 0,
             NodeKind::Rdp => 3389,
             NodeKind::Ssh => 22,
             NodeKind::Telnet => 23,
@@ -91,6 +93,48 @@ pub struct Node {
     /// SSH only.
     #[serde(default)]
     pub tunnels: Vec<Tunnel>,
+    #[serde(default)]
+    pub serial: Serial,
+}
+
+/// How a serial port is set up. The other end has to be set the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Serial {
+    pub baud: u32,
+    pub data_bits: u8,
+    pub parity: Parity,
+    pub stop_bits: u8,
+    pub flow: Flow,
+}
+
+impl Default for Serial {
+    /// What most network equipment comes with.
+    fn default() -> Self {
+        Self {
+            baud: 9600,
+            data_bits: 8,
+            parity: Parity::None,
+            stop_bits: 1,
+            flow: Flow::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Parity {
+    None,
+    Odd,
+    Even,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flow {
+    None,
+    XonXoff,
+    RtsCts,
 }
 
 /// A port on this computer that leads to `host:port` as the SSH server sees it.
@@ -208,6 +252,10 @@ impl Document {
     /// The SSH connections to go through, nearest to this computer first.
     pub fn jumps(&self, node: &Node) -> Result<Vec<&Node>, String> {
         let mut jumps: Vec<&Node> = Vec::new();
+        // A cable to this computer.
+        if node.kind == NodeKind::Serial {
+            return Ok(jumps);
+        }
         while let Some(jump) = self.jump(jumps.last().copied().unwrap_or(node))? {
             if jump.id == node.id || jumps.iter().any(|j| j.id == jump.id) {
                 return Err(format!(
@@ -240,6 +288,16 @@ impl Document {
             }
         }
         for node in &self.nodes {
+            let serial = &node.serial;
+            if serial.baud == 0
+                || !(5..=8).contains(&serial.data_bits)
+                || !(1..=2).contains(&serial.stop_bits)
+            {
+                return Err(format!(
+                    "The serial port settings of \"{}\" aren't valid.",
+                    node.name
+                ));
+            }
             let mut ports = HashSet::new();
             for tunnel in &node.tunnels {
                 if tunnel.local_port == 0 || tunnel.port == 0 || tunnel.host.trim().is_empty() {
@@ -304,6 +362,7 @@ mod tests {
             auto_reconnect: true,
             jump: None,
             tunnels: Vec::new(),
+            serial: Serial::default(),
         }
     }
 
@@ -344,6 +403,11 @@ mod tests {
         let mut direct = node("direct", Some("site"), NodeKind::Rdp);
         direct.jump = Some(String::new());
         let mut deep = node("deep", None, NodeKind::Telnet);
+        let cable = node("cable", Some("site"), NodeKind::Serial);
+        assert!(doc(vec![site.clone(), cable.clone()])
+            .jumps(&cable)
+            .unwrap()
+            .is_empty());
         deep.jump = Some("inner".into());
         let bastion = node("bastion", Some("site"), NodeKind::Ssh);
         let d = doc(vec![

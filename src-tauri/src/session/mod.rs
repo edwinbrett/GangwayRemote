@@ -6,6 +6,7 @@ pub mod picture;
 pub mod rdp;
 pub mod retry;
 pub mod route;
+pub mod serial;
 pub mod ssh;
 pub mod telnet;
 pub mod telnet_proto;
@@ -78,6 +79,8 @@ pub enum SessionCommand {
     Resize(Screen),
     Ack(usize),
     Desktop(DesktopInput),
+    /// Holds a serial line in its break state for a moment.
+    Break,
     /// Another window took over. It has none of the picture, and owes no acknowledgements.
     Attached,
     /// Connect again now instead of when the wait is over.

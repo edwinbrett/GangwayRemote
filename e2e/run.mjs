@@ -9,6 +9,7 @@ import { testBroadcast } from "./broadcast.mjs";
 import { JUMP_NODES, testJump } from "./jump.mjs";
 import { TASKS, testTasks } from "./tasks.mjs";
 import { testTunnels, TUNNEL_NODES } from "./tunnels.mjs";
+import { SERIAL_NODES, testSerial } from "./serial.mjs";
 import { testVnc, VNC_NODES } from "./vnc.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
@@ -39,6 +40,7 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   ...JUMP_NODES,
   ...TUNNEL_NODES,
   ...VNC_NODES,
+  ...SERIAL_NODES,
 ], tasks: TASKS }));
 
 const places = prepare(out);
@@ -796,6 +798,13 @@ try {
       use: (socket) => (ws = socket),
       logged: (from) => log.slice(from),
       onlyMainWindow: async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).filter((t) => t.type === "page").length === 1,
+    }));
+
+  await step("serial", () =>
+    testSerial({
+      check, until, js, text, press, button, dialog, screen, notice, shot, openNode,
+      logged: (from) => log.slice(from),
+      documentFile: path.join(dataDir, "connections.json"),
     }));
 
   await step("tunnels", () =>
