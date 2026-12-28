@@ -1,4 +1,4 @@
-// PowerShell, services and Hyper-V. Other computers are stand-ins from manage.ps1, and this one is real. Used by run.mjs.
+// PowerShell, services, Hyper-V and events. Other computers are stand-ins from manage.ps1, and this one is real. Used by run.mjs.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const none = { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "" };
@@ -12,6 +12,8 @@ export const MANAGE_NODES = [
   node("svclocal", "My services", "services", "localhost", none),
   node("svcremote", "Remote services", "services", "srv1", { ...none, mode: "prompt", username: "CORP\\ana" }),
   node("hvremote", "Remote machines", "hyperv", "hv1", none),
+  node("evtlocal", "My events", "events", "localhost", none),
+  node("evtremote", "Remote events", "events", "srv1", none),
   node("svcjump", "Services behind the bastion", "services", "srv1", none, { parentId: "site" }),
 ];
 
@@ -189,6 +191,40 @@ export async function testManage({ check, until, sleep, js, text, press, button,
     await closeWindow("Remote machines");
     use(mainWindow);
     await until("back", async () => (await tabNames()).join().includes("Remote machines") && (await row(db)).includes("Running"));
+    await closeTab();
+
+    // Events of this computer, for real.
+    const set = (label, value) => js(`(() => { const e = ${panel}.querySelector('[aria-label="${label}"]'); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), "value").set.call(e, ${JSON.stringify(value)}); e.dispatchEvent(new Event(e.tagName === "SELECT" ? "change" : "input", { bubbles: true })); })()`);
+    const count = () => js(`${panel}?.querySelectorAll("tbody tr").length ?? 0`);
+    const reading = () => js(`${panel}.querySelector(".bar button").textContent === "Reading…"`);
+    await openNode("evtlocal");
+    await until("events", async () => (await count()) > 50, 30000);
+    await until("logs", () => js(`${panel}.querySelectorAll('[aria-label="Log"] option').length > 4`), 20000);
+    check("Events: reads this computer's own logs", true, `${await count()} events`);
+    await set("Log", "Security");
+    await until("security", async () => !(await reading()) && ((await count()) > 0 || (await warning()) !== ""), 20000);
+    check("Events: a log that may not be read says so, rather than being empty", (await count()) > 0 || (await warning()).includes("Event Log Readers"), await warning());
+    await closeTab();
+
+    // Those of another.
+    await openNode("evtremote");
+    await until("events", async () => (await count()) === 500, 30000);
+    await js(`${panel}.querySelector("tbody tr").click()`);
+    const detail = () => js(`${panel}.querySelector(".detail")?.innerText ?? ""`);
+    await until("detail", async () => (await detail()).includes("Second line"));
+    check("Events: shows the whole text of one, as text", (await detail()).includes("Record 500 <b>says</b> ü") && (await detail()).includes('Disk "tools"'));
+    await shot("43-events");
+    await set("Level", "errors");
+    await until("errors", async () => (await count()) === 250);
+    check("Events: shows only errors", log().includes("events System level=1+2 max=500"));
+    await set("Level", "");
+    await until("all", async () => (await count()) === 500);
+    await js(`[...${panel}.querySelectorAll("button")].find((b) => b.textContent === "Show more").click()`);
+    await until("more", async () => (await count()) === 1000);
+    check("Events: shows more", log().includes("max=1000"));
+    await set("Filter events", "record 77 ");
+    await until("filter", async () => (await count()) > 0 && (await count()) < 40);
+    check("Events: the filter looks through the text", true);
     await closeTab();
 
     await openNode("svcjump");

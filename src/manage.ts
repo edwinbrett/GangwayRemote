@@ -24,8 +24,27 @@ export interface Machine {
 }
 export type Item = Service | Machine;
 
+/** One entry of a Windows event log. */
+export interface WindowsEvent {
+  id: string;
+  /** What kind of event it is, which is what people search the web for. */
+  event: number;
+  /** From 1, critical, to 5, verbose. 0 counts as information. */
+  level: number;
+  source: string;
+  /** In milliseconds since 1970, or 0. */
+  time: number;
+  audit: "failure" | "success" | "";
+  message: string;
+}
+
 export interface Answer {
   items?: Item[];
+  /** Names of event logs that have something in them. */
+  logs?: string[];
+  events?: WindowsEvent[];
+  /** There are older events than these. */
+  more?: boolean;
   /** Running services that stop along with one. */
   dependents?: string[];
   error?: string;
@@ -88,7 +107,7 @@ export function formatUptime(seconds: number) {
   return days ? `${days} d ${hours} h` : hours ? `${hours} h ${minutes} min` : `${minutes} min`;
 }
 
-/** What a services or Hyper-V tab knows, and its questions that haven't been answered. */
+/** What a services, Hyper-V or events tab knows, and its questions that haven't been answered. */
 export class Manager {
   items: Item[] | null = null;
   /** Why the list couldn't be read. */

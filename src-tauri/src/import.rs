@@ -418,6 +418,7 @@ fn royal(text: &str) -> Result<Import, String> {
                 "RoyalPowerShellConnection" => NodeKind::PowerShell,
                 "RoyalHyperVConnection" => NodeKind::HyperV,
                 "RoyalWindowsServicesConnection" => NodeKind::Services,
+                "RoyalWindowsEventsConnection" => NodeKind::Events,
                 other => {
                     let short = other.strip_prefix("Royal").unwrap_or(other);
                     let short = short.strip_suffix("Connection").unwrap_or(short);
@@ -742,6 +743,7 @@ mod tests {
               <UseHTTPS>True</UseHTTPS></RoyalPowerShellConnection>
             <RoyalHyperVConnection><ID>2</ID><Name>host</Name><URI>hv1</URI></RoyalHyperVConnection>
             <RoyalWindowsServicesConnection><ID>3</ID><Name>svc</Name><URI>srv2</URI></RoyalWindowsServicesConnection>
+            <RoyalWindowsEventsConnection><ID>4</ID><Name>evt</Name><URI>srv3</URI></RoyalWindowsEventsConnection>
             </RTSZDocument>";
         let import = read(xml.as_bytes()).unwrap();
         document(&import);
@@ -752,6 +754,7 @@ mod tests {
         assert_eq!(get("shell"), (NodeKind::PowerShell, "srv1", Some(5986)));
         assert_eq!(get("host"), (NodeKind::HyperV, "hv1", None));
         assert_eq!(get("svc"), (NodeKind::Services, "srv2", None));
+        assert_eq!(get("evt"), (NodeKind::Events, "srv3", None));
     }
 
     #[test]

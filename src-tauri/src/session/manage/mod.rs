@@ -1,4 +1,4 @@
-//! Managing Windows computers: a PowerShell terminal, and the services and Hyper-V tabs. All of it
+//! Managing Windows computers: a PowerShell terminal, and the services, Hyper-V and events tabs. All of it
 //! goes through Windows PowerShell on this computer, which knows how to reach the others.
 
 #[cfg(windows)]

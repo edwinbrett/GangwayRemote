@@ -114,6 +114,17 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .manage .number { width: 76px; font-variant-numeric: tabular-nums; text-align: right; }
 .manage .uptime { width: 110px; }
 .manage .account { width: 24%; }
+.manage .bar .log { max-width: 260px; }
+.manage .level { width: 124px; }
+.manage .time { width: 170px; }
+.manage .source { width: 22%; }
+.manage td.level { color: var(--text); }
+.manage td[data-level="1"], .manage td[data-level="2"] { color: var(--danger); }
+.manage td[data-level="3"] { color: var(--broadcast); }
+.manage .detail { flex: 0 1 38%; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--panel); }
+.manage .detail header { display: flex; align-items: center; gap: 12px; padding: 6px 10px; }
+.manage .detail header button { margin-left: auto; }
+.manage .detail pre { flex: 1; margin: 0; padding: 0 10px 10px; overflow: auto; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .divider { position: absolute; background: var(--line); touch-action: none; }
 .divider:hover, .divider:focus-visible, .divider:active { background: var(--accent-mark); outline: none; }
 .divider.row { cursor: col-resize; }

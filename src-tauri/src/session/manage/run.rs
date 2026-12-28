@@ -269,9 +269,8 @@ mod tests {
         assert_eq!(code.unwrap().unwrap(), 3);
     }
 
-    /// The real script on this computer, which needs no rights to list services.
-    #[tokio::test]
-    async fn the_script_lists_services() {
+    /// What the real script says on this computer.
+    async fn ask(requests: &str) -> Vec<serde_json::Value> {
         let mut child = Command::new(powershell())
             .args(["-NoProfile", "-NonInteractive", "-InputFormat", "None"])
             .arg("-Command")
@@ -283,14 +282,6 @@ mod tests {
             .spawn()
             .unwrap();
         let mut input = child.stdin.take().unwrap();
-        let requests = concat!(
-            r#"{"kind":"services","host":"localhost","port":5985,"local":true}"#,
-            "\n",
-            r#"{"request":7,"action":"list"}"#,
-            "\n",
-            r#"{"request":8,"action":"start","id":"no such*"}"#,
-            "\n"
-        );
         input.write_all(requests.as_bytes()).await.unwrap();
         drop(input);
         let output = timeout(Duration::from_secs(60), child.wait_with_output())
@@ -298,10 +289,46 @@ mod tests {
             .unwrap()
             .unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
-        let lines: Vec<serde_json::Value> = text
-            .lines()
+        text.lines()
             .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_script_reads_events() {
+        let lines = ask(concat!(
+            r#"{"kind":"events","host":"localhost","port":5985,"local":true}"#,
+            "\n",
+            r#"{"request":1,"action":"logs"}"#,
+            "\n",
+            r#"{"request":2,"action":"list","id":"System","value":"{\"show\":\"\",\"hours\":0,\"max\":3}"}"#,
+            "\n",
+            r#"{"request":3,"action":"list","id":"No such log","value":"{\"show\":\"errors\",\"hours\":1,\"max\":3}"}"#,
+            "\n"
+        ))
+        .await;
+        let logs = lines[1]["answer"]["logs"].as_array().unwrap();
+        assert!(logs.iter().any(|l| l == "System"));
+        let answer = &lines[2]["answer"];
+        let events = answer["events"].as_array().unwrap();
+        assert_eq!((events.len(), &answer["more"]), (3, &true.into()));
+        assert!(events[0]["time"].as_i64() >= events[2]["time"].as_i64());
+        assert!(events[0]["time"].as_i64().unwrap() > 1_600_000_000_000);
+        assert!(lines[3]["answer"]["error"].is_string());
+    }
+
+    /// Needs no rights.
+    #[tokio::test]
+    async fn the_script_lists_services() {
+        let lines = ask(concat!(
+            r#"{"kind":"services","host":"localhost","port":5985,"local":true}"#,
+            "\n",
+            r#"{"request":7,"action":"list"}"#,
+            "\n",
+            r#"{"request":8,"action":"start","id":"no such*"}"#,
+            "\n"
+        ))
+        .await;
         assert_eq!(lines[0]["ready"], true);
         assert_eq!(lines[1]["request"], 7);
         let items = lines[1]["answer"]["items"].as_array().unwrap();

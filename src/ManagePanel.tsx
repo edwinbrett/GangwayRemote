@@ -27,6 +27,17 @@ const MACHINES: Column[] = [
   { label: "Addresses", className: "account", text: (i) => (i as Machine).addresses.join(", ") },
 ];
 
+/** Up and down in a list whose rows have the item's id. */
+export function moveSelection(event: React.KeyboardEvent, shown: { id: string }[], selected: string, select: (id: string) => void, rows: HTMLElement | null) {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step || !shown.length) return;
+  event.preventDefault();
+  const at = shown.findIndex((item) => item.id === selected);
+  const next = shown[at < 0 ? 0 : Math.min(shown.length - 1, Math.max(0, at + step))];
+  select(next.id);
+  rows?.querySelector(`[data-id="${CSS.escape(next.id)}"]`)?.scrollIntoView({ block: "nearest" });
+}
+
 /** The services or virtual machines of a computer. */
 export function ManagePanel({ kind, manager, connected, visible }: { kind: Kind; manager: Manager; connected: boolean; visible: boolean }) {
   useSyncExternalStore(manager.subscribe, manager.version);
@@ -87,15 +98,7 @@ export function ManagePanel({ kind, manager, connected, visible }: { kind: Kind;
     setAsking({ action, item, dependents });
   };
 
-  const move = (event: React.KeyboardEvent) => {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step || !shown.length) return;
-    event.preventDefault();
-    const at = shown.findIndex((item) => item.id === selected);
-    const next = shown[at < 0 ? 0 : Math.min(shown.length - 1, Math.max(0, at + step))];
-    setSelected(next.id);
-    rows.current?.querySelector(`[data-id="${CSS.escape(next.id)}"]`)?.scrollIntoView({ block: "nearest" });
-  };
+  const move = (event: React.KeyboardEvent) => moveSelection(event, shown, selected, setSelected, rows.current);
 
   const error = problem ?? manager.error;
   const buttons = (inMenu: boolean) => (

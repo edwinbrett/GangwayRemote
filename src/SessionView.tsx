@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import * as api from "./api";
 import { inputFor, isTyped } from "./broadcast";
+import { EventsPanel } from "./EventsPanel";
 import { FilePanel } from "./FilePanel";
 import { Manager } from "./manage";
 import { ManagePanel } from "./ManagePanel";
@@ -76,7 +77,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
   const surface = useRef<HTMLDivElement>(null);
   const focus = useRef<() => void>(() => {});
   const session = useRef(resume?.sessionId ?? "");
-  const [manager] = useState(() => (node.kind === "hyperv" || node.kind === "services" ? new Manager((request) => api.sessionInput(session.current, request)) : null));
+  const [manager] = useState(() => (api.isManaged(node.kind) && node.kind !== "powershell" ? new Manager((request) => api.sessionInput(session.current, request)) : null));
   const update = (change: Partial<api.Status>) => {
     latest.current = { ...latest.current, ...change };
     setStatus(latest.current);
@@ -211,7 +212,9 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
 
   return (
     <>
-      {manager ? (
+      {manager && node.kind === "events" ? (
+        <EventsPanel manager={manager} connected={state === "connected"} />
+      ) : manager ? (
         <ManagePanel kind={node.kind} manager={manager} connected={state === "connected"} visible={visible} />
       ) : (
         <div ref={surface} className={`surface ${api.isDesktop(node.kind) ? "desktop" : "terminal"}`} />

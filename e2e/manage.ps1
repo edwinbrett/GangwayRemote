@@ -23,7 +23,7 @@ function New-PSSession {
     function global:Checkpoint-VM($VM) { throw 'There is not enough space on the disk.' }
 
     $global:Fake = [ordered]@{
-        spool = [pscustomobject]@{ Name = 'spool'; DisplayName = 'Print queue'; State = 'Running'; StartMode = 'Auto'; DelayedAutoStart = $true; StartName = 'LocalSystem'; Description = 'Ünïcode "quoted"' }
+        spool = [pscustomobject]@{ Name = 'spool'; DisplayName = 'Print queue'; State = 'Running'; StartMode = 'Auto'; DelayedAutoStart = $true; StartName = 'LocalSystem'; Description = "$([char]0xDC)nicode `"quoted`"" }
         fax   = [pscustomobject]@{ Name = 'fax'; DisplayName = 'Fax'; State = 'Running'; StartMode = 'Manual'; DelayedAutoStart = $false; StartName = 'NT AUTHORITY\NetworkService'; Description = '' }
         old   = [pscustomobject]@{ Name = 'old'; DisplayName = 'Old thing'; State = 'Stopped'; StartMode = 'Disabled'; DelayedAutoStart = $false; StartName = 'LocalSystem'; Description = '' }
     }
@@ -39,6 +39,17 @@ function New-PSSession {
         Write-Warning 'Waiting for the service to stop...'
         foreach ($d in $InputObject.DependentServices) { $global:Fake[$d.Name].State = 'Stopped' }
         $global:Fake[$InputObject.Name].State = 'Stopped'
+    }
+    function global:Get-WinEvent($ListLog, $FilterHashtable, $MaxEvents, $ErrorAction) {
+        if ($ListLog) { return [pscustomobject]@{ LogName = 'Fake/Operational'; RecordCount = 1; LogType = 'Operational' } }
+        Write-Log "events $($FilterHashtable.LogName) level=$($FilterHashtable.Level -join '+') max=$MaxEvents"
+        foreach ($n in $MaxEvents..1) {
+            if ($FilterHashtable.Level -and $n % 2) { continue }
+            [pscustomobject]@{
+                RecordId = $n; Id = 7000 + $n % 5; Level = $(if ($n % 2) { 4 } else { 2 }); ProviderName = 'Disk "tools"'; Keywords = 0
+                TimeCreated = [datetime]'2026-03-04T05:06:07Z'; Message = "Record $n <b>says</b> $([char]0xFC)`r`nSecond line"; Properties = @()
+            }
+        }
     }
     [pscustomobject]@{ State = 'Opened' }
 }

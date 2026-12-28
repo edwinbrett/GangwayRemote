@@ -23,6 +23,8 @@ pub enum NodeKind {
     HyperV,
     /// Windows services.
     Services,
+    /// Windows event logs.
+    Events,
 }
 
 impl NodeKind {
@@ -34,13 +36,16 @@ impl NodeKind {
             NodeKind::Telnet => 23,
             NodeKind::Vnc => 5900,
             // Windows Remote Management. Port 5986 is the one over HTTPS.
-            NodeKind::PowerShell | NodeKind::HyperV | NodeKind::Services => 5985,
+            NodeKind::PowerShell | NodeKind::HyperV | NodeKind::Services | NodeKind::Events => 5985,
         }
     }
 
     /// Goes through Windows PowerShell.
     pub fn is_managed(self) -> bool {
-        matches!(self, Self::PowerShell | Self::HyperV | Self::Services)
+        matches!(
+            self,
+            Self::PowerShell | Self::HyperV | Self::Services | Self::Events
+        )
     }
 }
 

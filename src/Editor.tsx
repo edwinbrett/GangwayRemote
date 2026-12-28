@@ -4,7 +4,7 @@ import { folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
 import { shortAddress, webAddress } from "./quick";
 
-const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial", web: "Web", powershell: "PowerShell", hyperv: "Hyper-V", services: "Services" };
+const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial", web: "Web", powershell: "PowerShell", hyperv: "Hyper-V", services: "Services", events: "Events" };
 
 const MANAGERS: Record<api.Manager, { name: string; scheme: string; example: string }> = {
   onepassword: { name: "1Password", scheme: "op://", example: "op://Vault/Item/password" },
@@ -89,7 +89,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
       {!isFolder && (
         <fieldset className="segments">
           <legend>Type</legend>
-          {(["rdp", "vnc", "ssh", "telnet", "serial", "web", "powershell", "hyperv", "services"] as const).map((kind) => (
+          {(["rdp", "vnc", "ssh", "telnet", "serial", "web", "powershell", "hyperv", "services", "events"] as const).map((kind) => (
             <label key={kind}>
               <input type="radio" name="kind" checked={draft.kind === kind} onChange={() => set({ kind })} />
               {KIND_LABEL[kind]}

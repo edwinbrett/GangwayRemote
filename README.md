@@ -93,13 +93,14 @@ A page is hidden for a moment while a menu or dialog lies over it. Pages can't g
 
 ## Managing Windows computers
 
-Three types of connection use Windows PowerShell, and work only from Windows:
+Four types of connection use Windows PowerShell, and work only from Windows:
 
 - **PowerShell** opens a shell in the terminal, with tasks and broadcast as in the others. Leaving it ends the session.
 - **Services** lists the services of a computer. Start, stop and restart them, or change how they start. Before stopping one, it says which others stop with it.
 - **Hyper-V** lists virtual machines. Start, shut down, save, pause, reset, turn off or checkpoint them. **Console** shows a machine's screen in Windows' own viewer, which signs in with your own account.
+- **Events** reads the event logs, newest first, by log, level and period. Choose an event to see its whole text. The list doesn't change until you press **Refresh**. Nothing in the logs can be changed or cleared.
 
-Enter `localhost` for this computer. It is managed as you, so changing services or using Hyper-V there takes running Gangway Remote as administrator, or for Hyper-V being in the group Hyper-V Administrators.
+Enter `localhost` for this computer. It is managed as you, so changing services or using Hyper-V there takes running Gangway Remote as administrator, or for Hyper-V being in the group Hyper-V Administrators. Most event logs can be read as you are, but not Security.
 
 Other computers need Windows Remote Management, which is on by default on Windows Server and turned on elsewhere with `Enable-PSRemoting`. Leave the user name empty to sign in with your own Windows account. Without a domain in common, Windows refuses to sign in unless the computer answers over HTTPS (enter port 5986) or is on this computer's list of trusted hosts; the message then says how to add it. Only add computers on networks you trust, since Windows can't check that they are who they say. These connections can't go through a jump host yet.
 
@@ -141,7 +142,7 @@ Downloads go to your Downloads folder and never replace a file there: a second `
 
 **Import from Royal TS, RDM or .rdp**, under the gear, reads `.rdp` files, Royal TS documents (`.rtsz`, `.rtsx`) and exports of Devolutions Remote Desktop Manager (`.rdm`, `.xml`, `.json`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
 
-Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Kinds of connection this app doesn't have are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings. PowerShell and Hyper-V connections come from both programs, and Windows services from Royal TS.
+Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Kinds of connection this app doesn't have are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings. PowerShell and Hyper-V connections come from both programs, and Windows services and events from Royal TS.
 
 Export from Remote Desktop Manager without a master key. It leaves out user names and domains unless **Credentials** is ticked; that also puts passwords in the file, so delete it after importing. Local SSH tunnels come across too. Gateways, VPNs and proxies don't, and the preview says how many connections use one.
 
@@ -163,7 +164,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/bitwarden.rs` | Calls to the `bw` CLI, and its session key |
 | `src-tauri/src/ssh_agent.rs` | Lists keys in the SSH agent of 1Password or Bitwarden and signs in with them |
 | `src-tauri/src/web.rs`, `src/WebPage.tsx` | Web pages, and filling in sign-ins |
-| `src-tauri/src/session/manage/`, `src/ManagePanel.tsx` | PowerShell, Windows services and Hyper-V. The `.ps1` files are built into the app |
+| `src-tauri/src/session/manage/`, `src/ManagePanel.tsx` | PowerShell, Windows services, Hyper-V and event logs (`src/EventsPanel.tsx`). The `.ps1` files are built into the app |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys, and RDP and VNC certificates |
 | `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard. Each session runs on its own thread |
 
@@ -186,5 +187,5 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 ## Roadmap
 
 - **Web pages through jump hosts.**
-- **Management through jump hosts, and Windows events.**
+- **Management through jump hosts.**
 - **Encrypted shared files.**

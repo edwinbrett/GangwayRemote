@@ -1,4 +1,4 @@
-# Answers the services and Hyper-V tabs: one line of JSON for each line of JSON it gets.
+# Answers the services, Hyper-V and events tabs: one line of JSON for each line of JSON it gets.
 $utf8 = New-Object Text.UTF8Encoding $false
 $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), $utf8)
 $writer = New-Object IO.StreamWriter([Console]::OpenStandardOutput(), $utf8)
@@ -27,6 +27,40 @@ $work = {
                     cpu = [int]$_.CPUUsage; memory = [long]$_.MemoryAssigned; uptime = [long]$_.Uptime.TotalSeconds
                     addresses = @($_.NetworkAdapters | ForEach-Object { $_.IPAddresses } | Where-Object { $_ } | ForEach-Object { "$_" })
                 }
+            }
+        }
+    }
+
+    function Get-Logs {
+        # Those that can't be read are left out, and the other kinds can't be read newest first.
+        Get-WinEvent -ListLog * -ErrorAction SilentlyContinue |
+            Where-Object { $_.RecordCount -and "$($_.LogType)" -in 'Administrative', 'Operational' } |
+            ForEach-Object { "$($_.LogName)" }
+    }
+
+    function Get-Events($query) {
+        $filter = @{ LogName = $id }
+        if ($query.show -eq 'warnings') { $filter.Level = 1, 2, 3 }
+        if ($query.show -eq 'errors') { $filter.Level = 1, 2 }
+        if ($query.show -eq 'audits') { $filter.Keywords = 0x10000000000000 }
+        if ($query.hours) { $filter.StartTime = (Get-Date).AddHours(-$query.hours) }
+        try {
+            $found = @(Get-WinEvent -FilterHashtable $filter -MaxEvents $query.max)
+        } catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+            # Windows also says so of a log that may not be read. Asking about the log itself tells.
+            Get-WinEvent -ListLog $id | Out-Null
+            return
+        }
+        foreach ($e in $found) {
+            $text = "$($e.Message)"
+            # Without the program that wrote it, there is only what it filled in.
+            if (-not $text) { $text = @($e.Properties | ForEach-Object { "$($_.Value)" }) -join "`n" }
+            if ($text.Length -gt 8000) { $text = $text.Substring(0, 8000) + '...' }
+            @{
+                id = "$($e.RecordId)"; event = [int]$e.Id; level = [int]$e.Level; source = "$($e.ProviderName)"; message = $text
+                time = $(if ($e.TimeCreated) { [long]($e.TimeCreated.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds } else { 0 })
+                audit = $(if ($e.Keywords -band 0x10000000000000) { 'failure' } elseif ($e.Keywords -band 0x20000000000000) { 'success' } else { '' })
             }
         }
     }
@@ -76,8 +110,14 @@ $work = {
 
     try {
         $said = @()
-        if ($action -ne 'list') { $said = @(if ($kind -eq 'services') { Invoke-ServiceAction } else { Invoke-MachineAction }) }
-        if ($action -eq 'dependents') {
+        if ($kind -ne 'events' -and $action -ne 'list') { $said = @(if ($kind -eq 'services') { Invoke-ServiceAction } else { Invoke-MachineAction }) }
+        if ($action -eq 'logs') {
+            $answer = @{ logs = @(Get-Logs) }
+        } elseif ($kind -eq 'events') {
+            $query = $value | ConvertFrom-Json
+            $events = @(Get-Events $query)
+            $answer = @{ events = $events; more = $events.Count -ge $query.max }
+        } elseif ($action -eq 'dependents') {
             $answer = @{ dependents = $said }
         } else {
             $answer = @{ items = @(Get-Items) }
@@ -93,7 +133,8 @@ $work = {
             $message = "Windows didn't allow this. " + $(
                 if ($local) { 'Run Gangway Remote as administrator to manage this computer.' }
                 else { 'The account needs to be an administrator there.' }) + $(
-                if ($kind -eq 'hyperv') { ' Being in the group Hyper-V Administrators is enough too.' })
+                if ($kind -eq 'hyperv') { ' Being in the group Hyper-V Administrators is enough too.' }) + $(
+                if ($kind -eq 'events') { ' For most logs, being in the group Event Log Readers is enough.' })
         }
         $answer = @{ error = $message }
     }
