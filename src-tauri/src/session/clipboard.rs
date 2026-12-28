@@ -1,23 +1,28 @@
-//! Two-way text and image clipboard for RDP. VNC uses `local` for its text.
+//! Two-way clipboard for RDP: text and images here, and files through `clipboard_files` on
+//! Windows. VNC uses `local` for its text.
 //!
 //! What the server copies is fetched straight away. What is copied here is only offered, and is
 //! read when the server asks for it. The UI says when the desktop gets the focus, which is when
-//! a local change starts to matter, so nothing has to watch the clipboard.
+//! a local change starts to matter, so nothing has to watch the clipboard. Files the server
+//! copied stay there until someone pastes them here.
 
 use std::{collections::VecDeque, io::Cursor, sync::Mutex};
 
 use arboard::ImageData;
 use image::{codecs::bmp::BmpDecoder, DynamicImage, ImageDecoder};
 use ironrdp_cliprdr::{
-    backend::CliprdrBackend,
+    backend::{ClipboardMessage, CliprdrBackend},
     pdu::{
-        ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
-        FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
+        ClipboardFormat, ClipboardFormatId, ClipboardFormatName, ClipboardGeneralCapabilityFlags,
+        FileContentsRequest, FileContentsResponse, FileDescriptor, FormatDataRequest,
+        FormatDataResponse, LockDataId,
     },
     Client, CliprdrClient, CliprdrSvcMessages,
 };
 use ironrdp_core::impl_as_any;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+use super::{clipboard_files, files::safe_name};
 
 const TEXT: ClipboardFormatId = ClipboardFormatId::CF_UNICODETEXT;
 const IMAGE: ClipboardFormatId = ClipboardFormatId::CF_DIB;
@@ -30,9 +35,17 @@ const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 enum Event {
     /// The channel opened and needs to know what is on the local clipboard.
     Opened,
-    /// The server didn't accept the last offer.
-    Refused,
+    /// Files can be offered from now on.
+    Ready,
+    /// Whether the server accepted the oldest offer it hadn't answered.
+    Answered(bool),
     Copied(ClipboardFormatId),
+    /// The files are on the local clipboard now, or about to be.
+    CopiedFiles,
+    /// The names of the server's files arrived, and went where they were wanted.
+    Listed,
+    /// From the part that deals with files.
+    Files(ClipboardMessage),
     Requested(ClipboardFormatId),
     /// `None` if the server couldn't supply it.
     Received(Option<FormatDataResponse<'static>>),
@@ -40,14 +53,37 @@ enum Event {
 
 /// Runs inside the RDP channel, so it only passes on what happened.
 #[derive(Debug)]
-struct Backend(UnboundedSender<Event>);
+struct Backend {
+    events: UnboundedSender<Event>,
+    files: Option<Box<dyn CliprdrBackend>>,
+    /// The server can do files too.
+    agreed: bool,
+}
 
 impl_as_any!(Backend);
 
 impl Backend {
     fn send(&self, event: Event) {
-        let _ = self.0.send(event);
+        let _ = self.events.send(event);
     }
+}
+
+fn is_file_list(format: &ClipboardFormat) -> bool {
+    format.name().map(ClipboardFormatName::value) == Some(ClipboardFormatName::FILE_LIST.value())
+}
+
+/// Names that Windows can store. The channel has already taken out what leads elsewhere.
+fn safe_names(files: &[FileDescriptor]) -> Vec<FileDescriptor> {
+    let safe = |file: &FileDescriptor| {
+        let mut file = file.clone();
+        file.name = safe_name(&file.name);
+        file.relative_path = file.relative_path.map(|path| {
+            let parts: Vec<_> = path.split('\\').map(safe_name).collect();
+            parts.join("\\")
+        });
+        file
+    };
+    files.iter().map(safe).collect()
 }
 
 impl CliprdrBackend for Backend {
@@ -56,29 +92,52 @@ impl CliprdrBackend for Backend {
     }
 
     fn temporary_directory(&self) -> &str {
-        // Only used for files, which aren't supported.
+        // Only used for files, and not by any way of copying them that this app offers.
         ""
     }
 
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
-        ClipboardGeneralCapabilityFlags::empty()
+        let files = self.files.as_ref();
+        files.map_or(ClipboardGeneralCapabilityFlags::empty(), |files| {
+            files.client_capabilities()
+        })
     }
 
-    fn on_ready(&mut self) {}
+    fn on_ready(&mut self) {
+        if let Some(files) = &mut self.files {
+            files.on_ready();
+        }
+        self.send(Event::Ready);
+    }
 
     fn on_request_format_list(&mut self) {
         self.send(Event::Opened);
     }
 
     fn on_format_list_response(&mut self, ok: bool) {
-        if !ok {
-            self.send(Event::Refused);
+        self.send(Event::Answered(ok));
+    }
+
+    fn on_process_negotiated_capabilities(&mut self, flags: ClipboardGeneralCapabilityFlags) {
+        self.agreed = flags.contains(ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED);
+        if let Some(files) = &mut self.files {
+            files.on_process_negotiated_capabilities(flags);
         }
     }
 
-    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
-
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        if let Some(files) = &mut self.files {
+            if self.agreed && formats.iter().any(is_file_list) {
+                // Some programs copy a file together with its text or picture.
+                let known =
+                    |f: &&ClipboardFormat| is_file_list(f) || [TEXT, IMAGE].contains(&f.id());
+                let formats: Vec<_> = formats.iter().filter(known).cloned().collect();
+                files.on_remote_copy(&formats);
+                return self.send(Event::CopiedFiles);
+            }
+            // Those from before can't be had any more.
+            files.on_remote_copy(&[]);
+        }
         // Text first: spreadsheets offer a picture of the cells as well.
         let wanted = [TEXT, IMAGE]
             .into_iter()
@@ -98,10 +157,42 @@ impl CliprdrBackend for Backend {
         self.send(Event::Received(data));
     }
 
-    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
-    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
-    fn on_lock(&mut self, _: LockDataId) {}
-    fn on_unlock(&mut self, _: LockDataId) {}
+    fn on_file_contents_request(&mut self, request: FileContentsRequest) {
+        if let Some(files) = &mut self.files {
+            files.on_file_contents_request(request);
+        }
+    }
+
+    fn on_file_contents_response(&mut self, response: FileContentsResponse<'_>) {
+        if let Some(files) = &mut self.files {
+            files.on_file_contents_response(response);
+        }
+    }
+
+    fn on_lock(&mut self, id: LockDataId) {
+        if let Some(files) = &mut self.files {
+            files.on_lock(id);
+        }
+    }
+
+    fn on_unlock(&mut self, id: LockDataId) {
+        if let Some(files) = &mut self.files {
+            files.on_unlock(id);
+        }
+    }
+
+    fn on_remote_file_list(&mut self, list: &[FileDescriptor], id: Option<u32>) {
+        if let Some(files) = &mut self.files {
+            files.on_remote_file_list(&safe_names(list), id);
+        }
+        self.send(Event::Listed);
+    }
+
+    fn on_outgoing_locks_cleared(&mut self, ids: &[LockDataId]) {
+        if let Some(files) = &mut self.files {
+            files.on_outgoing_locks_cleared(ids);
+        }
+    }
 }
 
 type Messages = CliprdrSvcMessages<Client>;
@@ -109,21 +200,65 @@ type Messages = CliprdrSvcMessages<Client>;
 /// One session's side of the clipboard.
 pub struct Sharing {
     events: UnboundedReceiver<Event>,
+    /// Taken from `events`, and not dealt with yet.
+    next: Option<Event>,
+    /// Ends with the session.
+    _files: Option<clipboard_files::Running>,
     /// The local clipboard as last offered to, or received from, this server.
     known: Option<u64>,
-    /// Formats asked for and not yet received, oldest first.
-    awaiting: VecDeque<ClipboardFormatId>,
+    /// What the server may ask for. Files aren't asked for this way.
+    offered: Option<ClipboardFormatId>,
+    /// Formats asked for and not yet received, oldest first. `None` for what someone who pastes
+    /// files here is waiting for.
+    awaiting: VecDeque<Option<ClipboardFormatId>>,
+    /// Offers not answered yet, oldest first. Those of files have their number.
+    unanswered: VecDeque<Option<usize>>,
+    /// The part for files looks at the clipboard at every change, and counts on an answer for
+    /// each time. This many it looked, and this many were answered.
+    looked: usize,
+    answered: usize,
+    /// The next look is for the server. The others stay here.
+    wanted: bool,
 }
 
 impl Sharing {
     pub fn new() -> (Self, CliprdrClient) {
         let (tx, events) = unbounded_channel();
+        let messages = tx.clone();
+        let (files, running) = clipboard_files::start(move |message| {
+            let _ = messages.send(Event::Files(message));
+        })
+        .unzip();
         let sharing = Self {
             events,
+            next: None,
+            _files: running,
             known: None,
+            offered: None,
             awaiting: VecDeque::new(),
+            unanswered: VecDeque::new(),
+            looked: 0,
+            answered: 0,
+            wanted: false,
         };
-        (sharing, CliprdrClient::new(Box::new(Backend(tx))))
+        let backend = Backend {
+            events: tx,
+            files,
+            agreed: false,
+        };
+        (sharing, CliprdrClient::new(Box::new(backend)))
+    }
+
+    /// Waits until there is something for `next`.
+    pub async fn ready(&mut self) {
+        if self.next.is_none() {
+            self.next = self.events.recv().await;
+        }
+    }
+
+    /// To be called every few seconds. Gives up on what the server doesn't answer.
+    pub fn tidy(channel: &mut CliprdrClient) -> Option<Messages> {
+        channel.drive_timeouts().ok()
     }
 
     /// Offers the local clipboard if it changed since this server last saw it.
@@ -136,43 +271,148 @@ impl Sharing {
 
     fn offer(&mut self, channel: &mut CliprdrClient) -> Option<Messages> {
         self.known = Some(local::fingerprint());
-        let formats: Vec<_> = local::format()
-            .into_iter()
-            .map(ClipboardFormat::new)
-            .collect();
-        channel.initiate_copy(&formats).ok()
+        let format = local::format();
+        if format.is_none() && channel.is_ready() && local::has_files() {
+            if let Some(files) = files(channel) {
+                self.wanted = true;
+                files.on_request_format_list();
+                return None;
+            }
+        }
+        self.offered = format;
+        let formats: Vec<_> = format.into_iter().map(ClipboardFormat::new).collect();
+        let messages = channel.initiate_copy(&formats).ok();
+        if messages.is_some() {
+            self.unanswered.push_back(None);
+        }
+        messages
+    }
+
+    fn answer(&mut self, channel: &mut CliprdrClient, ok: bool) {
+        if !ok {
+            self.known = None;
+        }
+        let (Some(Some(number)), Some(files)) = (self.unanswered.pop_front(), files(channel))
+        else {
+            return;
+        };
+        // Those in between never went to the server.
+        for _ in self.answered + 1..number {
+            files.on_format_list_response(false);
+        }
+        files.on_format_list_response(ok);
+        self.answered = number;
+    }
+
+    fn for_files(
+        &mut self,
+        channel: &mut CliprdrClient,
+        message: ClipboardMessage,
+    ) -> Option<Messages> {
+        match message {
+            ClipboardMessage::SendInitiateFileCopy(files) => {
+                self.looked += 1;
+                if !std::mem::take(&mut self.wanted) {
+                    return None;
+                }
+                let messages = channel.initiate_file_copy(files).ok()?;
+                self.offered = None;
+                self.unanswered.push_back(Some(self.looked));
+                Some(messages)
+            }
+            // No files, or none that can be sent, or they came from this server.
+            ClipboardMessage::SendInitiateCopy(_) => {
+                self.looked += 1;
+                self.wanted = false;
+                None
+            }
+            ClipboardMessage::SendInitiatePaste(format) => {
+                let messages = channel.initiate_paste(format).ok();
+                if messages.is_some() {
+                    self.awaiting.push_back(None);
+                }
+                messages
+            }
+            ClipboardMessage::SendFileContentsRequest(request) => {
+                channel.request_file_contents(request).ok()
+            }
+            ClipboardMessage::SendFileContentsResponse(response) => {
+                channel.submit_file_contents(response).ok()
+            }
+            // Text and images aren't its business.
+            ClipboardMessage::SendFormatData(_) => None,
+            ClipboardMessage::Error(_) => {
+                if std::mem::take(&mut self.wanted) {
+                    self.known = None;
+                }
+                None
+            }
+        }
     }
 
     /// Deals with the next thing the server did. `None` when there is nothing left.
     pub fn next(&mut self, channel: &mut CliprdrClient) -> Option<Option<Messages>> {
-        Some(match self.events.try_recv().ok()? {
+        let event = self.next.take().or_else(|| self.events.try_recv().ok())?;
+        Some(match event {
             Event::Opened => self.offer(channel),
-            Event::Refused => {
-                self.known = None;
+            Event::Ready if local::format().is_none() && local::has_files() => self.offer(channel),
+            Event::Ready => None,
+            Event::Answered(ok) => {
+                self.answer(channel, ok);
+                None
+            }
+            Event::Files(message) => self.for_files(channel, message),
+            Event::CopiedFiles => {
+                self.offered = None;
+                None
+            }
+            Event::Listed => {
+                self.awaiting.pop_front();
                 None
             }
             Event::Copied(format) => {
+                self.offered = None;
                 let messages = channel.initiate_paste(format).ok();
                 if messages.is_some() {
-                    self.awaiting.push_back(format);
+                    self.awaiting.push_back(Some(format));
                 }
                 messages
             }
             Event::Requested(format) => {
-                let data = local::read(format).unwrap_or_else(FormatDataResponse::new_error);
+                // Only what was offered. The clipboard may hold files of this very server, and
+                // reading those here would wait for itself.
+                let data = (self.offered == Some(format))
+                    .then(|| local::read(format))
+                    .flatten()
+                    .unwrap_or_else(FormatDataResponse::new_error);
                 channel.submit_format_data(data).ok()
             }
             Event::Received(data) => {
-                if let (Some(format), Some(data)) = (self.awaiting.pop_front(), data) {
-                    if local::write(format, &data).is_some() {
-                        // Offering it back would take the clipboard away from the remote app.
-                        self.known = Some(local::fingerprint());
+                match (self.awaiting.pop_front(), data) {
+                    (Some(Some(format)), Some(data)) => {
+                        if local::write(format, &data).is_some() {
+                            // Offering it back would take the clipboard away from the remote app.
+                            self.known = Some(local::fingerprint());
+                        }
                     }
+                    (Some(None), data) => {
+                        if let Some(files) = files(channel) {
+                            let data = data.unwrap_or_else(FormatDataResponse::new_error);
+                            files.on_format_data_response(data);
+                        }
+                    }
+                    _ => {}
                 }
                 None
             }
         })
     }
+}
+
+/// The part for files, behind the channel.
+fn files(channel: &mut CliprdrClient) -> Option<&mut Box<dyn CliprdrBackend>> {
+    let backend = channel.downcast_backend_mut::<Backend>()?;
+    backend.files.as_mut().filter(|_| backend.agreed)
 }
 
 /// This computer's clipboard.
@@ -182,14 +422,22 @@ pub mod local {
     /// Kept for the life of the app: on Linux the contents go away with it.
     static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
 
-    fn with<T>(
-        work: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
-    ) -> Option<T> {
+    /// Other programs look at the clipboard whenever it changes, so it is often busy just then.
+    fn with<T>(work: impl Fn(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Option<T> {
         let mut clipboard = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
         if clipboard.is_none() {
             *clipboard = arboard::Clipboard::new().ok();
         }
-        work(clipboard.as_mut()?).ok()
+        let clipboard = clipboard.as_mut()?;
+        for _ in 0..15 {
+            match work(clipboard) {
+                Err(arboard::Error::ClipboardOccupied) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => return result.ok(),
+            }
+        }
+        None
     }
 
     /// Changes whenever the clipboard does.
@@ -226,6 +474,19 @@ pub mod local {
         }
     }
 
+    /// Files of a folder, or ones that a program such as a mail reader would write.
+    #[cfg(windows)]
+    pub fn has_files() -> bool {
+        clipboard_win::is_format_avail(ClipboardFormatId::CF_HDROP.value())
+            || clipboard_win::register_format(ClipboardFormatName::FILE_LIST.value())
+                .is_some_and(|id| clipboard_win::is_format_avail(id.get()))
+    }
+
+    #[cfg(not(windows))]
+    pub fn has_files() -> bool {
+        false
+    }
+
     pub fn text() -> Option<String> {
         with(|c| c.get_text())
     }
@@ -236,7 +497,7 @@ pub mod local {
         if cfg!(windows) {
             text = text.replace('\n', "\r\n");
         }
-        with(|c| c.set_text(text));
+        with(|c| c.set_text(text.as_str()));
     }
 
     pub fn read(format: ClipboardFormatId) -> Option<FormatDataResponse<'static>> {
@@ -254,11 +515,11 @@ pub mod local {
         match format {
             TEXT => {
                 let text = to_local(data.to_unicode_string().ok()?);
-                with(|c| c.set_text(text))
+                with(|c| c.set_text(text.as_str()))
             }
             IMAGE => {
                 let image = from_dib(data.data())?;
-                with(|c| c.set_image(image))
+                with(|c| c.set_image(image.clone()))
             }
             _ => None,
         }
@@ -348,7 +609,21 @@ mod tests {
     #[test]
     fn prefers_text_over_a_picture_of_it() {
         let (tx, mut rx) = unbounded_channel();
-        Backend(tx).on_remote_copy(&[ClipboardFormat::new(IMAGE), ClipboardFormat::new(TEXT)]);
+        let mut backend = Backend {
+            events: tx,
+            files: None,
+            agreed: false,
+        };
+        backend.on_remote_copy(&[ClipboardFormat::new(IMAGE), ClipboardFormat::new(TEXT)]);
         assert!(matches!(rx.try_recv(), Ok(Event::Copied(TEXT))));
+    }
+
+    #[test]
+    fn names_from_a_server_are_made_safe() {
+        let file = FileDescriptor::new("a:b.txt").with_relative_path("NUL\\fine");
+        let safe = safe_names(&[file, FileDescriptor::new("con.txt")]);
+        assert_eq!(safe[0].name, "a_b.txt");
+        assert_eq!(safe[0].relative_path.as_deref(), Some("_NUL\\fine"));
+        assert_eq!(safe[1].name, "_con.txt");
     }
 }

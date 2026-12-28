@@ -320,6 +320,8 @@ pub async fn run(
     // Kept until the server is ready for it, which is some time after signing in.
     let mut resize: Option<(DesktopSize, u16)> = None;
 
+    let mut tidy = tokio::time::interval(std::time::Duration::from_secs(5));
+
     io.connected();
 
     loop {
@@ -365,6 +367,21 @@ pub async fn run(
                 }
                 Some(SessionCommand::Input(_) | SessionCommand::Break | SessionCommand::Retry) => Vec::new(),
                 None => return Ok(()),
+            },
+            // Someone pastes files here, for example. Dealt with below.
+            _ = async {
+                match &mut clipboard {
+                    Some(clipboard) => clipboard.ready().await,
+                    None => std::future::pending().await,
+                }
+            } => Vec::new(),
+            _ = tidy.tick(), if clipboard.is_some() => {
+                match stage.get_svc_processor_mut::<CliprdrClient>().and_then(Sharing::tidy) {
+                    Some(messages) => vec![ActiveStageOutput::ResponseFrame(
+                        stage.process_svc_processor_messages(messages).map_err(fail)?,
+                    )],
+                    None => Vec::new(),
+                }
             }
         };
 

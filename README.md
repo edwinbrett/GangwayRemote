@@ -57,6 +57,12 @@ To reach a server through another one, set **Jump host** in its connection to an
 
 The jump host's SSH server has to allow TCP forwarding. Host names are looked up from the jump host, not from this computer. A server's identity is remembered together with the way it was reached, so you are asked to trust it again after setting or changing its jump host.
 
+## Copying files over RDP
+
+On Windows, copy files or folders in Explorer, click into the desktop and paste them there, or copy them there and paste them in a folder here. Text and images work the same way.
+
+Files the server copied are only fetched when you paste them, and stop being available when the session ends, so keep the tab open until the copying is done. Names that Windows can't store are changed. It needs **Share the clipboard** in the connection, and a server that allows it.
+
 ## VNC
 
 Signs in with a VNC password, with a Mac's own user name and password (Screen Sharing), or without any. Leave the user name empty for servers that only have a password. If a server offers encryption with a certificate (VeNCrypt X509), that is used first, and you are asked to trust the certificate.
@@ -166,7 +172,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/web.rs`, `src/WebPage.tsx` | Web pages, and filling in sign-ins |
 | `src-tauri/src/session/manage/`, `src/ManagePanel.tsx` | PowerShell, Windows services, Hyper-V and event logs (`src/EventsPanel.tsx`). The `.ps1` files are built into the app |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys, and RDP and VNC certificates |
-| `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard. Each session runs on its own thread |
+| `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard (`clipboard_files.rs` for files over RDP). Each session runs on its own thread |
 
 Connections are saved in the system's app config folder (`%APPDATA%\app.gangwayremote.desktop` on Windows). The app used to be called Session Manager: on its first start it copies connections and trusted servers from that version's folder, and leaves the originals there. Set `GANGWAY_DATA_DIR` to use another folder, for example when testing.
 
@@ -176,7 +182,7 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 
 - Transfers that were cut off start over; they don't resume. Permissions and owners can't be changed in the file panel.
 - RDP has no audio, drive sharing, RD Gateway or multi-monitor support yet.
-- The RDP clipboard carries plain text and images, not files or formatted text. Turn it off per connection for servers you don't trust: they can read whatever you copy while their desktop has the focus.
+- The RDP clipboard carries plain text, images and, on Windows, files, but no formatted text. Turn it off per connection for servers you don't trust: they can read whatever you copy while their desktop has the focus, including files you copied before you clicked into it.
 - H.264 for RDP is decoded by Windows itself. On macOS and Linux, servers fall back to RemoteFX.
 - VNC doesn't do RealVNC's or UltraVNC's own sign-in, encryption without a certificate, or resizing the server's desktop to the window. Its clipboard carries only text in Western European characters; others arrive as question marks.
 - A serial line can't tell the device how large the terminal is, so full-screen programs assume 80 by 24 unless you set it there, for example with `stty rows 40 cols 120`.

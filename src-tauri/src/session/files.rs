@@ -152,7 +152,7 @@ fn base_name(path: &str) -> &str {
 
 /// A name from a server, made safe to create on this computer. It can't leave its folder, and
 /// Windows can store it.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let mut safe: String = name
         .chars()
         .map(|c| match c {

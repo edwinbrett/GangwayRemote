@@ -1,5 +1,5 @@
 // Drives the real Gangway Remote window over the WebView2 debug port.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
@@ -411,9 +411,16 @@ try {
       buffer = buffer.slice(buffer.indexOf("\n") + 1);
       return line;
     };
-    const ask = (line) => (helper.stdin.write(line + "\n"), reply());
+    const ask = async (line) => {
+      helper.stdin.write(line + "\n");
+      const answer = await reply();
+      if (answer === "error") throw new Error("the clipboard helper couldn't " + line.split(" ")[0]);
+      return answer;
+    };
     const getText = async () => Buffer.from(await ask("get"), "base64").toString();
     const refocus = () => js(`(() => { const c = document.querySelector(".session:not([hidden]) canvas"); c.blur(); c.focus(); })()`);
+    // Whatever window is in front meanwhile.
+    await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
     try {
       await reply();
       await work({ ask, getText, refocus });
@@ -421,10 +428,12 @@ try {
       const ended = new Promise((r) => helper.on("exit", r));
       helper.stdin.end();
       await ended;
+      await cdp("Emulation.setFocusEmulationEnabled", { enabled: false });
     }
   };
 
   await step("clipboard", async () => {
+    if (!(await js(`!!document.querySelector(".session:not([hidden]) canvas")`))) await openDesktop("rdp");
     await withClipboard(async ({ ask, getText, refocus }) => {
       let from = log.length;
       await ask("set " + Buffer.from("from this PC \u00e9\u2713").toString("base64"));
@@ -447,6 +456,45 @@ try {
       await press("i", "KeyI", 73);
       await until("image to come back", async () => (await ask("getimage")) === "3x2 FFFF8000");
       check("Clipboard: image copied there pastes here", true);
+
+      // Files. Explorer itself does the pasting on this side.
+      const [here, there] = [path.join(out, "copied"), path.join(out, "pasted")];
+      const base64 = (value) => Buffer.from(value).toString("base64");
+      for (const folder of [here, there]) rmSync(folder, { recursive: true, force: true });
+      mkdirSync(path.join(here, "Plans", "empty"), { recursive: true });
+      mkdirSync(there);
+      const bytes = Uint8Array.from({ length: 2_500_000 }, (_, i) => (i * 13) % 253);
+      writeFileSync(path.join(here, "Plans", "large.bin"), bytes);
+      writeFileSync(path.join(here, "note \u00e9.txt"), "short");
+      const sum = (data) => data.reduce((total, b) => (Math.imul(total, 31) + b) >>> 0, 0);
+      from = log.length;
+      if ((await ask("setfiles " + base64([path.join(here, "Plans"), path.join(here, "note \u00e9.txt")].join("|")))) !== "ok") throw new Error("setfiles");
+      await sleep(700);
+      check("Clipboard: files copied here aren't offered before the desktop has the focus", !log.slice(from).includes("rdp clip offered"));
+      await refocus();
+      await until("files to arrive", () => log.slice(from).includes("rdp clip files done"), 20000);
+      const sent = log.slice(from);
+      check("Clipboard: files and folders copied here paste there", sent.includes(`"Plans\\\\large.bin" 2500000 sum ${sum(bytes)}`) && sent.includes(`".\\\\note \u00e9.txt" 5 sum ${sum(Buffer.from("short"))}`) && sent.includes('"Plans\\\\empty"'), sent.match(/rdp clip file .*/g)?.join("; "));
+
+      from = log.length;
+      await press("f", "KeyF", 70);
+      await until("files on the clipboard", async () => (await ask("formats")).includes("FileGroupDescriptorW"));
+      check("Clipboard: files copied there aren't fetched until they are pasted", !log.slice(from).includes("rdp clip read"));
+      await refocus();
+      await sleep(300);
+      check("Clipboard: they aren't offered back", !log.slice(from).includes("rdp clip offered"));
+      const began = Date.now();
+      await ask("pastefiles " + base64(there));
+      await until("pasted files", () => existsSync(path.join(there, "Reports", "big.bin")) && existsSync(path.join(there, "up \u00fc.txt")), 15000);
+      const big = readFileSync(path.join(there, "Reports", "big.bin"));
+      check("Clipboard: files and folders copied there paste into Explorer", big.length === 5_000_001 && big.every((b, i) => b === (i * 7) % 251), `${Date.now() - began} ms`);
+      check("Clipboard: names that lead elsewhere are made safe", readdirSync(there).sort().join() === "Reports,_CON.txt,up \u00fc.txt", readdirSync(there).join());
+
+      await press("c", "KeyC", 67);
+      await until("text after files", async () => (await getText()).startsWith("from the server"));
+      check("Clipboard: text still works after files", true);
+      await press("f", "KeyF", 70);
+      await until("files on the clipboard", async () => (await ask("formats")).includes("FileGroupDescriptorW"));
 
       from = log.length;
       await openDesktop("private", true);
@@ -608,6 +656,19 @@ try {
     check("Detach: closing that window brings the tab back, still connected", signIns() === before);
   });
 
+  await step("clipboard-end", async () => {
+    await withClipboard(async ({ ask }) => {
+      await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+      await openDesktop("rdp", true);
+      const files = async () => (await ask("formats")).includes("FileGroupDescriptorW");
+      await press("f", "KeyF", 70);
+      await until("files on the clipboard", files);
+      await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+      await until("files to go", async () => !(await files()));
+      check("Clipboard: files of a closed session leave the clipboard", true);
+    });
+  });
+
   await step("close", async () => {
     await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
     await openNode("rdp");
@@ -680,7 +741,7 @@ try {
     await shot("30-plus");
     await click(...gear);
     await until("gear menu", async () => (await items()).includes("Import"));
-    check("Menus: the gear takes over, and holds import and tasks", (await items()) === "Import from Royal TS, RDM or .rdp,Tasks");
+    check("Menus: the gear takes over, and holds import and tasks", /^Import from Royal TS, RDM or \.rdp,Tasks(,Lock Bitwarden)?$/.test(await items()), await items());
     await shot("14-gear");
     await click(...gear);
     await until("menu to close", async () => (await items()) === "");

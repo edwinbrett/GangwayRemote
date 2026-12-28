@@ -3,7 +3,7 @@
 // pipe, whose keys let in other SSH users. SSH passes connections on to anywhere but port 1.
 //
 // Keys pressed in RDP: B repaints the whole desktop 60 times, C copies text on the server,
-// I copies an image. Whatever the client copies is fetched and printed. See vnc.rs for VNC.
+// I copies an image, F copies files. Whatever the client copies is fetched and printed. See vnc.rs for VNC.
 use crate::rich::{self, Remote};
 use ironrdp::{connector::DesktopSize, server::*};
 use russh::{
@@ -216,6 +216,7 @@ impl RdpServerInputHandler for Desktop {
                 (48, _) => *self.burst.lock().unwrap() = 60,
                 (46, Some(r)) => r.copy(false),
                 (23, Some(r)) => r.copy(true),
+                (33, Some(r)) => r.copy_files(),
                 _ => {}
             }
         }

@@ -25,6 +25,21 @@ fn send(events: &Events, event: ServerEvent) {
     }
 }
 
+/// What F copies: a folder, a large file in it, and names that must not be taken as they are.
+const BIG: usize = 5_000_001;
+fn remote_files() -> Vec<FileDescriptor> {
+    let folder = FileDescriptor::new("Reports").with_attributes(ClipboardFileAttributes::DIRECTORY);
+    let big = FileDescriptor::new("big.bin").with_relative_path("Reports").with_file_size(BIG as u64);
+    let small = |name: &str| FileDescriptor::new(name).with_file_size(5);
+    vec![folder, big, small("CON.txt"), small("..\\..\\up \u{fc}.txt")]
+}
+fn remote_contents(index: i32) -> Vec<u8> {
+    match index {
+        1 => (0..BIG).map(|i| (i * 7 % 251) as u8).collect(),
+        _ => b"hello".to_vec(),
+    }
+}
+
 const REMOTE_TEXT: &str = "from the server \u{2713}\r\nline two";
 
 impl Remote {
@@ -34,6 +49,9 @@ impl Remote {
     pub fn copy(&self, image: bool) {
         let id = if image { ClipboardFormatId::CF_DIB } else { ClipboardFormatId::CF_UNICODETEXT };
         self.clip(ClipboardMessage::SendInitiateCopy(vec![ClipboardFormat::new(id)]));
+    }
+    pub fn copy_files(&self) {
+        self.clip(ClipboardMessage::SendInitiateFileCopy(remote_files()));
     }
 }
 impl ServerEventSender for Remote {
@@ -121,12 +139,46 @@ impl Screen {
 
 // ---- clipboard
 #[derive(Debug)]
-struct Clip(Remote);
+struct Clip(Remote, Fetching);
+
+/// Files the client copied, fetched one after the other and printed.
+#[derive(Debug, Default)]
+struct Fetching {
+    files: Vec<FileDescriptor>,
+    lock: Option<u32>,
+    index: usize,
+    data: Vec<u8>,
+}
+impl Clip {
+    fn fetch(&mut self) {
+        let Fetching { files, lock, index, data } = &mut self.1;
+        while let Some(file) = files.get(*index) {
+            let name = format!("{}\\{}", file.relative_path.as_deref().unwrap_or("."), file.name);
+            let size = file.file_size.unwrap_or(0);
+            if (data.len() as u64) < size {
+                self.0.clip(ClipboardMessage::SendFileContentsRequest(FileContentsRequest {
+                    stream_id: 1,
+                    index: *index as i32,
+                    flags: FileContentsFlags::RANGE,
+                    position: data.len() as u64,
+                    requested_size: (size - data.len() as u64).min(1 << 20) as u32,
+                    data_id: *lock,
+                }));
+                return;
+            }
+            let sum = data.iter().fold(0u32, |sum, b| sum.wrapping_mul(31).wrapping_add(u32::from(*b)));
+            println!("rdp clip file {name:?} {} sum {sum}", data.len());
+            data.clear();
+            *index += 1;
+        }
+        println!("rdp clip files done");
+    }
+}
 ironrdp_core::impl_as_any!(Clip);
 impl CliprdrServerFactory for Remote {}
 impl CliprdrBackendFactory for Remote {
     fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
-        Box::new(Clip(self.clone()))
+        Box::new(Clip(self.clone(), Fetching::default()))
     }
 }
 impl CliprdrBackend for Clip {
@@ -134,7 +186,10 @@ impl CliprdrBackend for Clip {
         ""
     }
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
-        ClipboardGeneralCapabilityFlags::empty()
+        ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED
+            | ClipboardGeneralCapabilityFlags::FILECLIP_NO_FILE_PATHS
+            | ClipboardGeneralCapabilityFlags::CAN_LOCK_CLIPDATA
+            | ClipboardGeneralCapabilityFlags::HUGE_FILE_SUPPORT_ENABLED
     }
     fn on_ready(&mut self) {}
     fn on_request_format_list(&mut self) {}
@@ -169,8 +224,30 @@ impl CliprdrBackend for Clip {
             println!("rdp clip text {:?}", response.to_unicode_string());
         }
     }
-    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
-    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+    fn on_file_contents_request(&mut self, r: FileContentsRequest) {
+        let data = remote_contents(r.index);
+        let from = (r.position as usize).min(data.len());
+        let to = (from + r.requested_size as usize).min(data.len());
+        println!("rdp clip read {} from {from} to {to}", r.index);
+        let response = if r.flags.contains(FileContentsFlags::SIZE) {
+            FileContentsResponse::new_size_response(r.stream_id, data.len() as u64)
+        } else {
+            FileContentsResponse::new_data_response(r.stream_id, data[from..to].to_vec())
+        };
+        self.0.clip(ClipboardMessage::SendFileContentsResponse(response));
+    }
+    fn on_remote_file_list(&mut self, files: &[FileDescriptor], lock: Option<u32>) {
+        self.1 = Fetching { files: files.to_vec(), lock, ..Default::default() };
+        self.fetch();
+    }
+    fn on_file_contents_response(&mut self, response: FileContentsResponse<'_>) {
+        if response.is_error() || response.data().is_empty() {
+            println!("rdp clip file failed");
+        } else {
+            self.1.data.extend(response.data());
+            self.fetch();
+        }
+    }
     fn on_lock(&mut self, _: LockDataId) {}
     fn on_unlock(&mut self, _: LockDataId) {}
 }

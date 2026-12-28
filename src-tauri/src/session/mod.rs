@@ -1,6 +1,7 @@
 //! Running sessions. Each one is a task that owns its socket and takes commands from the UI.
 
 pub mod clipboard;
+mod clipboard_files;
 pub mod files;
 pub mod manage;
 pub mod picture;
