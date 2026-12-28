@@ -191,7 +191,7 @@ Needs Rust, Node.js and the [Tauri prerequisites](https://tauri.app/start/prereq
 ```
 npm install
 npm run tauri dev      # development, with live reload
-npm run tauri build    # setup file in src-tauri/target/release/bundle/nsis
+npm run release        # setup file in src-tauri/target/release/bundle/nsis
 ```
 
 Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs e2e/speaker.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts, VNC keys and sound.
@@ -204,7 +204,7 @@ node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/targe
 
 Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one. `real-displays` checks full screen on the displays that this computer has, and covers everything on them for a few seconds; the other steps pretend to have two small ones.
 
-For a new version, change `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, then build. The first build downloads the tool that makes the setup file, NSIS.
+For a new version, change `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, then run `npm run release`. Unlike `npm run tauri build`, it leaves the paths of your computer, and so your account's name, out of the app. The first build downloads the tool that makes the setup file, NSIS.
 
 ## How it fits together
 
