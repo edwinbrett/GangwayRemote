@@ -205,6 +205,8 @@ async fn telnet() {
 #[derive(Clone)]
 struct Desktop {
     size: Arc<Mutex<DesktopSize>>,
+    /// Where the displays are in it. Empty for a single one.
+    parts: Arc<Mutex<Vec<rich::Part>>>,
     resized: Arc<Mutex<bool>>,
     clicks: Arc<Mutex<Vec<(u16, u16)>>>,
     burst: Arc<Mutex<u32>>,
@@ -219,6 +221,8 @@ impl RdpServerInputHandler for Desktop {
                 (46, Some(r)) => r.copy(false),
                 (23, Some(r)) => r.copy(true),
                 (33, Some(r)) => r.copy_files(),
+                (31, Some(r)) => r.play(),
+                (32, Some(r)) => r.use_drives(),
                 _ => {}
             }
         }
@@ -296,7 +300,11 @@ impl RdpServerDisplayUpdates for Updates {
                     *burst
                 };
                 if std::mem::take(&mut self.first) || click.is_some() || (shade > 0 && !gfx.busy()) {
-                    gfx.paint(size, click, |x, y| if shade > 1 { noise(x, y, shade) } else { quadrant(size, x, y) });
+                    let mut parts = self.d.parts.lock().unwrap().clone();
+                    if parts.is_empty() {
+                        parts.push((0, 0, size.width, size.height));
+                    }
+                    gfx.paint(size, &parts, click, |x, y| if shade > 1 { noise(x, y, shade) } else { quadrant(size, x, y) });
                     if shade == 1 {
                         println!("rdp burst sent");
                     }
@@ -337,9 +345,13 @@ impl RdpServerDisplay for Desktop {
     async fn size(&mut self) -> DesktopSize {
         *self.size.lock().unwrap()
     }
+    async fn monitor_count(&mut self) -> u32 {
+        if self.remote.is_some() { 4 } else { 1 }
+    }
     async fn request_initial_size(&mut self, s: DesktopSize) -> DesktopSize {
         println!("rdp initial {s:?}");
         *self.size.lock().unwrap() = s;
+        self.parts.lock().unwrap().clear();
         s
     }
     async fn updates(&mut self, context: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
@@ -348,8 +360,13 @@ impl RdpServerDisplay for Desktop {
         Ok(Box::new(Updates { d: self.clone(), first: true, pointer: true, gfx }))
     }
     fn request_layout(&mut self, l: ironrdp::displaycontrol::pdu::DisplayControlMonitorLayout) {
-        if let Some(m) = l.monitors().first() {
-            let (w, h) = m.dimensions();
+        println!("rdp monitors {:?}", l.monitors().iter().map(|m| (m.position().unwrap_or_default(), m.dimensions(), m.desktop_scale_factor().unwrap_or(0))).collect::<Vec<_>>());
+        {
+            let (w, h) = l.desktop_size();
+            let at = |m: &ironrdp::displaycontrol::pdu::MonitorLayoutEntry| m.position().unwrap_or_default();
+            let left = l.monitors().iter().map(|m| at(m).0).min().unwrap_or(0);
+            let top = l.monitors().iter().map(|m| at(m).1).min().unwrap_or(0);
+            *self.parts.lock().unwrap() = l.monitors().iter().map(|m| ((at(m).0 - left) as u16, (at(m).1 - top) as u16, m.dimensions().0 as u16, m.dimensions().1 as u16)).collect();
             *self.size.lock().unwrap() = DesktopSize { width: w as u16, height: h as u16 };
             *self.resized.lock().unwrap() = true;
         }
@@ -374,6 +391,7 @@ pub async fn run() -> anyhow::Result<()> {
     std::fs::write(dir.join("c.pem"), ck.cert.pem())?;
     std::fs::write(dir.join("k.pem"), ck.signing_key.serialize_pem())?;
     let id = TlsIdentityCtx::init_from_paths(&dir.join("c.pem"), &dir.join("k.pem"))?;
+    tokio::spawn(crate::gateway::run(id.make_acceptor()?));
     tokio::spawn(crate::vnc::library());
     tokio::spawn(crate::vnc::own(id.make_acceptor()?));
     let plain = serve(&id, 3391, None)?;
@@ -396,6 +414,7 @@ impl Ready {
 fn serve(id: &TlsIdentityCtx, port: u16, remote: Option<Remote>) -> anyhow::Result<Ready> {
     let d = Desktop {
         size: Arc::new(Mutex::new(DesktopSize { width: 800, height: 600 })),
+        parts: Default::default(),
         resized: Default::default(),
         clicks: Default::default(),
         burst: Default::default(),
@@ -408,6 +427,8 @@ fn serve(id: &TlsIdentityCtx, port: u16, remote: Option<Remote>) -> anyhow::Resu
         .with_display_handler(d)
         .with_honor_client_desktop_size(Some(DesktopSize { width: 8192, height: 8192 }))
         .with_gfx_factory(remote.clone().map(|r| Box::new(r) as _))
+        .with_sound_factory(remote.clone().map(|r| Box::new(r) as _))
+        .with_rdpdr_factory(remote.clone().map(|r| Box::new(r) as _))
         .with_cliprdr_factory(remote.map(|r| Box::new(r) as _))
         .build();
     s.set_credentials(Some(Credentials { username: "user".into(), password: "pass".into(), domain: None }));

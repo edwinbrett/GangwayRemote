@@ -1,4 +1,5 @@
-//! Remote desktops on their way to the UI: changed rectangles and the pointer. Shared by RDP and VNC.
+//! Remote desktops on their way to the UI: changed rectangles, the pointer and sound. Shared by RDP
+//! and VNC.
 
 /// Frames sent to the UI and not yet drawn. The second is on its way while the first is drawn.
 pub const MAX_IN_FLIGHT: usize = 2;
@@ -57,6 +58,7 @@ const FRAME: u32 = 0;
 const POINTER_IMAGE: u32 = 1;
 const POINTER_HIDDEN: u32 = 2;
 const POINTER_DEFAULT: u32 = 3;
+const SOUND: u32 = 4;
 
 /// Desktop `width, height`, then for each rectangle `x, y, width, height` and its rows.
 pub fn encode_frame(data: &[u8], desktop: (u16, u16), stride: usize, rects: &[Rect]) -> Vec<u8> {
@@ -93,6 +95,24 @@ pub fn encode_pointer(size: (u16, u16), hotspot: (u16, u16), pixels: &[u8]) -> V
     out
 }
 
+/// The rate as u32 and `channels, 0`, then 16-bit samples.
+pub fn encode_sound(rate: u32, channels: u16, eight_bits: bool, samples: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + samples.len() * 2);
+    out.extend(SOUND.to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend(channels.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    if eight_bits {
+        // Unsigned, with silence in the middle.
+        for sample in samples {
+            out.extend([0, sample.wrapping_sub(128)]);
+        }
+    } else {
+        out.extend_from_slice(&samples[..samples.len() / 2 * 2]);
+    }
+    out
+}
+
 pub fn hidden_pointer() -> Vec<u8> {
     POINTER_HIDDEN.to_le_bytes().into()
 }
@@ -123,6 +143,14 @@ mod tests {
         assert_eq!(&frame[8..16], [1, 0, 0, 0, 2, 0, 1, 0]);
         assert_eq!(&frame[16..24], [1, 1, 1, 255, 2, 2, 2, 255]);
         assert_eq!(&frame[24..], [0, 0, 1, 0, 1, 0, 1, 0, 3, 3, 3, 255]);
+    }
+
+    #[test]
+    fn sound_is_always_16_bits() {
+        let sound = encode_sound(8000, 1, true, &[128, 255, 0]);
+        assert_eq!(&sound[..12], [4, 0, 0, 0, 64, 31, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(&sound[12..], [0, 0, 0, 127, 0, 128]);
+        assert_eq!(&encode_sound(8000, 1, false, &[1, 2, 3])[12..], [1, 2]);
     }
 
     #[test]

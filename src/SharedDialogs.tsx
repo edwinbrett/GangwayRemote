@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "./api";
-import { BitwardenPicker, OnePasswordPicker } from "./Editor";
+import { BitwardenPicker, CredentialFields, keySourceOf, OnePasswordPicker, withKey } from "./Editor";
 import { Dialog } from "./PromptDialog";
 import { fieldLabel, fieldValue } from "./shared";
 
@@ -279,6 +279,32 @@ export function SharedSettingsDialog({ file, onChange, onClose }: { file: api.Sh
           Remove from this computer…
         </button>
       </div>
+      {warning}
+      <footer>
+        <button type="button" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="primary" disabled={busy}>
+          Save
+        </button>
+      </footer>
+    </Dialog>
+  );
+}
+
+/** How this computer signs in, whatever the shared folder says. */
+export function PersonalDialog({ node, own, isRoot, onDone, onClose }: { node: api.Node; own: api.Credential | undefined; isRoot: boolean; onDone: (library: api.Library) => void; onClose: () => void }) {
+  const [credential, setCredential] = useState(own ?? api.newNode(node.kind, null).credential);
+  const [keySource, setKeySource] = useState(() => keySourceOf(credential));
+  const { run, busy, warning } = useWork(onDone);
+  const folder = node.kind === "folder";
+  return (
+    <Dialog title={`My sign-in for "${node.name}"`} onCancel={onClose} onSubmit={() => run(() => api.sharedPersonal(node.id, credential.mode === "inherit" ? null : withKey(credential, keySource)))}>
+      <p>
+        Only for you, on this computer. It isn't saved in the shared file.
+        {folder && " It is used for everything in this folder that has no credentials of its own."}
+      </p>
+      <CredentialFields kind={node.kind} credential={credential} inherit={isRoot ? "As the shared folder says" : "As the shared folder says, or my sign-in for the folder above"} keySource={keySource} onChange={(change) => setCredential((c) => ({ ...c, ...change }))} onKeySource={setKeySource} />
       {warning}
       <footer>
         <button type="button" onClick={onClose}>

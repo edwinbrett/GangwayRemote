@@ -2,15 +2,40 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
+use serde::Deserialize;
 use serde_json::Value;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 
-use crate::{session::Sessions, web};
+use crate::{
+    displays::{around, displays, Display},
+    session::Sessions,
+    web,
+};
 
 pub const MAIN: &str = "main";
+/// What the names of windows in full screen start with, on one display or on all.
+const FULL: &str = "sessions-full-";
+const OVER_ALL: &str = "sessions-full-all-";
+
+pub fn is_over_all(label: &str) -> bool {
+    label.starts_with(OVER_ALL)
+}
+
+/// Where a new window goes.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    Anywhere,
+    /// Under the pointer, as if the tab was being held.
+    Cursor,
+    /// Over the display that the tab is on.
+    Full,
+    /// Over all displays.
+    All,
+}
 
 /// Tabs on their way to a window, by its label. Only the UI looks inside them.
 #[derive(Default)]
@@ -69,6 +94,47 @@ pub fn use_sharp_icons(window: &WebviewWindow) {
 #[cfg(not(windows))]
 pub fn use_sharp_icons(_: &WebviewWindow) {}
 
+/// The display that most of a window is on.
+fn display_of(window: &WebviewWindow, displays: &[Display]) -> Option<Display> {
+    let (at, size) = (window.outer_position().ok()?, window.outer_size().ok()?);
+    let shared = |from: i32, length: u32, other: i32, other_length: u32| {
+        let end = (from + length as i32).min(other + other_length as i32);
+        i64::from((end - from.max(other)).max(0))
+    };
+    displays.iter().copied().max_by_key(|d| {
+        shared(at.x, size.width, d.x, d.width) * shared(at.y, size.height, d.y, d.height)
+    })
+}
+
+/// A window without a frame that covers one display, or all of them.
+fn open_full(app: &AppHandle, label: &str, from: &WebviewWindow, all: bool) -> tauri::Result<()> {
+    let displays = displays(app.clone());
+    let area = if all {
+        around(&displays)
+    } else {
+        display_of(from, &displays).map(|d| (d.x, d.y, d.width, d.height))
+    };
+    let (x, y, width, height) = area.ok_or(tauri::Error::WindowNotFound)?;
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()));
+    let window = with_profile(app, builder)
+        .title("Gangway Remote")
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
+        .visible(false)
+        .build()?;
+    let place = || {
+        window.set_position(PhysicalPosition::new(x, y))?;
+        window.set_size(PhysicalSize::new(width, height))
+    };
+    place()?;
+    use_sharp_icons(&window);
+    window.show()?;
+    // Again, because arriving on a display with other scaling changes a window's size.
+    place()?;
+    window.set_focus()
+}
+
 fn open_window(app: &AppHandle, label: &str, at_cursor: bool) -> tauri::Result<()> {
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()));
     let window = with_profile(app, builder)
@@ -78,7 +144,6 @@ fn open_window(app: &AppHandle, label: &str, at_cursor: bool) -> tauri::Result<(
         .visible(false)
         .build()?;
     if at_cursor {
-        // Under the pointer, as if the tab was being held.
         if let Ok(cursor) = app.cursor_position() {
             let position = PhysicalPosition::new(cursor.x as i32 - 60, cursor.y as i32 - 40);
             let _ = window.set_position(position);
@@ -98,11 +163,23 @@ pub async fn hand_off(
     tab: Value,
     session_id: String,
     to: Option<String>,
-    at_cursor: bool,
+    place: Place,
 ) -> Result<(), String> {
+    // The window it came from may be gone by the time it leaves full screen.
+    let to = to.map(|label| match app.get_webview_window(&label) {
+        Some(_) => label,
+        None => MAIN.into(),
+    });
     let label = match &to {
         Some(label) => label.clone(),
-        None => format!("sessions-{}", uuid::Uuid::new_v4()),
+        None => {
+            let kind = match place {
+                Place::Anywhere | Place::Cursor => "sessions-",
+                Place::Full => FULL,
+                Place::All => OVER_ALL,
+            };
+            format!("{kind}{}", uuid::Uuid::new_v4())
+        }
     };
     let sessions = app.state::<Sessions>();
     let handoffs = app.state::<Handoffs>();
@@ -119,7 +196,12 @@ pub async fn hand_off(
             .ok_or_else(|| "That window is closed.".to_string())
     };
     let result = match to {
-        None => match open_window(&app, &label, at_cursor).map_err(|e| e.to_string()) {
+        None => match match place {
+            Place::Full | Place::All => open_full(&app, &label, &window, place == Place::All),
+            _ => open_window(&app, &label, place == Place::Cursor),
+        }
+        .map_err(|e| e.to_string())
+        {
             Ok(()) => match find() {
                 Ok(target) => {
                     let given = web::give(&app, &session_id, &target).await;
@@ -176,7 +258,10 @@ pub fn window_under_cursor(app: AppHandle, window: WebviewWindow) -> Option<Stri
             );
             let inside = (0.0..f64::from(size.width)).contains(&x)
                 && (0.0..f64::from(size.height)).contains(&y);
-            let usable = label != window.label() && !other.is_minimized().unwrap_or(false);
+            // One in full screen is only what happens to be behind.
+            let usable = label != window.label()
+                && !label.starts_with(FULL)
+                && !other.is_minimized().unwrap_or(false);
             (inside && usable).then_some(label)
         })
 }

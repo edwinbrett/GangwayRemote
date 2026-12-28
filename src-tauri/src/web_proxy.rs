@@ -137,6 +137,7 @@ pub async fn enter(
                     host: host.into(),
                     port,
                     hops: crate::resolve_hops(jumps, &io).await?,
+                    gateway: None,
                 };
                 let gate = new.gate(&io).await.map_err(|f| f.message)?;
                 *route = Some((new, io.clone()));

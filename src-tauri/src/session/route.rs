@@ -18,6 +18,7 @@ use tokio::{
 
 use super::{
     connect_tcp,
+    gateway::Gateway,
     retry::Failure,
     ssh::{self, Client},
     SessionIo,
@@ -47,6 +48,8 @@ pub struct Route {
     pub port: u16,
     /// Nearest to this computer first.
     pub hops: Vec<Hop>,
+    /// For RDP, instead of `hops`.
+    pub gateway: Option<Gateway>,
 }
 
 impl Route {
@@ -57,10 +60,15 @@ impl Route {
             None => (&self.host, self.port),
         };
         let before = self.hops.iter().take(index);
+        let mut via: Vec<_> = before.map(|h| format!("{}:{}", h.host, h.port)).collect();
+        via.extend(self.gateway.as_ref().map(|g| {
+            let Place { host, port, .. } = g.place();
+            format!("{host}:{port}")
+        }));
         Place {
             host: host.clone(),
             port,
-            via: before.map(|h| format!("{}:{}", h.host, h.port)).collect(),
+            via,
         }
     }
 
@@ -84,13 +92,9 @@ impl Route {
         let first = self.stop(0);
         connecting(&first, io);
         let stream = connect_tcp(&first.host, first.port).await?;
-        Ok(Wire {
-            address: stream
-                .local_addr()
-                .map_err(|e| Failure::lost(e.to_string()))?,
-            stream: Mutex::new(Box::new(stream)),
-            jump: None,
-        })
+        let address = stream.local_addr();
+        let address = address.map_err(|e| Failure::lost(e.to_string()))?;
+        Ok(Wire::new(Box::new(stream), address))
     }
 
     /// Signs in to the jump hosts only. There has to be one.
@@ -206,6 +210,14 @@ pub struct Wire {
 }
 
 impl Wire {
+    pub fn new(stream: Box<dyn Stream>, address: SocketAddr) -> Self {
+        Self {
+            stream: Mutex::new(stream),
+            jump: None,
+            address,
+        }
+    }
+
     fn stream(&mut self) -> Pin<&mut Box<dyn Stream>> {
         Pin::new(self.stream.get_mut().unwrap())
     }
@@ -292,6 +304,7 @@ mod tests {
             host: "db".into(),
             port: 3389,
             hops: vec![hop("outer"), hop("inner")],
+            gateway: None,
         };
         assert!(route.stop(0).via.is_empty());
         assert_eq!(route.stop(1).via, ["outer:22"]);

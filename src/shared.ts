@@ -1,4 +1,4 @@
-import type { Credential, Node, Tunnel } from "./api";
+import type { Credential, Gateway, Node, Tunnel } from "./api";
 
 /** The shared folder something is in, or null if it is this computer's own. */
 export function homeOf(nodes: Node[], roots: Set<string>, id: string | null): string | null {
@@ -41,9 +41,12 @@ const LABELS: Record<string, string> = {
   credential: "Credentials",
   notes: "Notes",
   jump: "Jump host",
+  gateway: "RD Gateway",
   tunnels: "Tunnels",
   serial: "Serial port settings",
   shareClipboard: "Share the clipboard",
+  sound: "Sound",
+  allDisplays: "Open on all displays",
   viewOnly: "View only",
   autoReconnect: "Reconnect by itself",
   command: "Commands",
@@ -65,6 +68,8 @@ export function fieldValue(field: string, value: unknown, nodes: Node[]): string
   if (field === "tunnels") return (value as Tunnel[]).map((t) => `${t.localPort} to ${t.host}:${t.port}`).join(", ") || "None";
   if (field === "jump") return value === null ? "The folder's" : value === "" ? "None" : name(value);
   if (field === "parentId" || field === "scope") return name(value);
+  if (field === "gateway") return value === null ? "The folder's" : (value as Gateway).host || "None";
+  if (field === "sound") return { here: "Play here", there: "Play there", off: "Off" }[value as string] ?? "";
   if (field === "port" && value === null) return "Standard";
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (field === "serial") return Object.values(value as object).join(" ");

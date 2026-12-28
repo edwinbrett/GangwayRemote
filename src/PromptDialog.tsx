@@ -57,6 +57,19 @@ export function PromptDialog({ prompt, onAnswer }: {
       </Dialog>
     );
   }
+  if (prompt.kind === "confirm") {
+    return (
+      <Dialog title={prompt.title} onCancel={() => onAnswer({ confirm: false })} onSubmit={() => onAnswer({ confirm: true })}>
+        <p>{prompt.message}</p>
+        <footer>
+          <button type="button" autoFocus onClick={() => onAnswer({ confirm: false })}>
+            {prompt.no}
+          </button>
+          <button className="primary">{prompt.yes}</button>
+        </footer>
+      </Dialog>
+    );
+  }
   return (
     <Dialog title={prompt.title} onCancel={() => onAnswer(null)} onSubmit={() => onAnswer({ text })}>
       <label>

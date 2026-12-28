@@ -314,6 +314,9 @@ fn read(entries: Vec<Value>) -> Result<Import, String> {
                 }
             }
         }
+        if kind == NodeKind::Rdp {
+            new.gateway = super::gateway(&get(entry, "RDP.GatewayHostname"));
+        }
         found.gateways += usize::from(goes_around(entry));
         nodes.push(new);
     }
@@ -333,7 +336,7 @@ fn read(entries: Vec<Value>) -> Result<Import, String> {
     }
     if found.gateways > 0 {
         notes.push(format!(
-            "{} a gateway, VPN or proxy, which wasn't imported. It may only work from the same network, or with a jump host.",
+            "{} an SSH gateway, VPN or proxy, which wasn't imported. It may only work from the same network, or with a jump host.",
             count(found.gateways, "connection uses", "connections use")
         ));
     }
@@ -450,8 +453,7 @@ fn tunnel(forward: &Value) -> Option<Tunnel> {
 /// It isn't reached directly.
 fn goes_around(entry: &Value) -> bool {
     let mode = get(entry, "Terminal.SSHGatewayMode");
-    !get(entry, "RDP.GatewayHostname").is_empty()
-        || !matches!(mode.as_str(), "" | "None" | "0")
+    !matches!(mode.as_str(), "" | "None" | "0")
         || yes(entry, "Terminal.UseSSHGateway")
         || !items(entry, "Terminal.SSHGateways").is_empty()
         || !get(entry, "Terminal.ProxyHost").is_empty()
@@ -655,7 +657,7 @@ mod tests {
         for part in [
             "Left out: 1 PowerShell, 1 without an address.",
             "1 saved password was not imported",
-            "1 connection uses a gateway, VPN or proxy",
+            "1 connection uses an SSH gateway, VPN or proxy",
             "1 tunnel was not imported",
             "1 serial connection uses parity",
         ] {

@@ -9,6 +9,12 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use super::{retry::Failure, route::Place, SessionIo};
 use crate::trust;
 
+pub fn fingerprint(certificate: &[u8]) -> String {
+    let digest = Sha256::digest(certificate);
+    let hex: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
+    format!("SHA256 {}", hex.join(":"))
+}
+
 /// Sets up TLS, and asks the user about a certificate that nothing vouches for. The second part is
 /// the server's public key.
 pub async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
@@ -33,10 +39,7 @@ pub async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
     .map_err(|e| Failure::lost(format!("A secure connection couldn't be set up: {e}")))?;
     let untrusted = untrusted.lock().unwrap().take();
     if let Some(der) = untrusted {
-        let digest = Sha256::digest(&der);
-        let hex: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
-        let fingerprint = format!("SHA256 {}", hex.join(":"));
-        if !trust::verify(io, protocol, server, &fingerprint).await? {
+        if !trust::verify(io, protocol, server, &fingerprint(&der)).await? {
             return Err("The server's certificate was not trusted.".into());
         }
     }

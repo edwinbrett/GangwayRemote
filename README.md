@@ -15,7 +15,7 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # setup file in src-tauri/target/release/bundle/nsis
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs e2e/speaker.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts, VNC keys and sound.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw`, the SSH agent and other Windows computers. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
@@ -23,7 +23,7 @@ End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP,
 node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
 ```
 
-Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one.
+Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one. `real-displays` checks full screen on the displays that this computer has, and covers everything on them for a few seconds; the other steps pretend to have two small ones.
 
 ## 1Password
 
@@ -56,6 +56,32 @@ Type an address in the search box to connect without saving: `server`, `user@ser
 To reach a server through another one, set **Jump host** in its connection to an SSH connection you have saved. Set it on a folder to use it for everything inside. RDP, VNC, Telnet, web pages and managing Windows computers work too, and a jump host can have a jump host of its own. Each one signs in with its own saved credentials, so the servers behind it never see them, and it only passes on what is already encrypted, except for Telnet, most VNC and pages at `http://`.
 
 The jump host's SSH server has to allow TCP forwarding. Host names are looked up from the jump host, not from this computer. A server's identity is remembered together with the way it was reached, so you are asked to trust it again after setting or changing its jump host.
+
+## RD Gateway
+
+To reach a server through a Remote Desktop Gateway, set **RD Gateway** in an RDP connection, or on a folder for everything inside. By default you sign in to the gateway as you do to the server; choose other **Gateway credentials** if they differ. You are asked to trust the gateway's certificate the first time, before anything is sent to it, and then the server's own.
+
+If the gateway forbids sharing the clipboard or folders, Gangway Remote doesn't offer them to the server. A connection can use a gateway or a jump host, not both.
+
+## Full screen and several displays
+
+**Full screen**, at the right of a desktop's tab strip, fills the display that the window is on. Right-click an RDP tab for **Full screen on all displays**: the server is told how they are arranged, so windows there maximize on one display, as they do here. **Open in full screen on all displays** in a connection does that each time it connects.
+
+Move the pointer to the top edge of the main display for the bar with **Leave full screen**, or press Ctrl+Alt+Break. The tab then goes back to the window it came from, still connected, and does so by itself when the session ends. Alt+Tab and the Windows key stay with this computer.
+
+Older servers (Windows Server 2012 and before) can't change the arrangement of a running session. There, use the setting in the connection, or the picture is only scaled to fit.
+
+## Sound over RDP
+
+What the server plays is heard here. Set **Sound** in the connection to play it there instead, or not at all. The microphone isn't passed on.
+
+## Sharing folders over RDP
+
+Right-click an RDP connection and choose **Local folders** to let its server use folders of this computer. They appear there under **This PC** when you next connect. Untick **The server can also change and delete files** for folders that it should only read.
+
+**Whoever controls that server can read what you share, and change or delete it unless you untick that**, so share a folder made for the purpose rather than a whole drive. Nothing outside the folder can be opened from there, not even through links inside it.
+
+The choice is kept on this computer only, and never goes into a shared folder's file: nobody else can decide which of your files a server gets. If the connection's address has changed since you chose, for example because a colleague edited it, you are asked again before anything is shared.
 
 ## Copying files over RDP
 
@@ -154,7 +180,7 @@ Downloads go to your Downloads folder and never replace a file there: a second `
 
 Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Kinds of connection this app doesn't have are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings. PowerShell and Hyper-V connections come from both programs, and Windows services and events from Royal TS.
 
-Export from Remote Desktop Manager without a master key. It leaves out user names and domains unless **Credentials** is ticked; that also puts passwords in the file, so delete it after importing. Local SSH tunnels come across too. Gateways, VPNs and proxies don't, and the preview says how many connections use one.
+Export from Remote Desktop Manager without a master key. It leaves out user names and domains unless **Credentials** is ticked; that also puts passwords in the file, so delete it after importing. Local SSH tunnels and RD Gateways come across too. VPNs and proxies don't, and the preview says how many connections use one.
 
 ## Shared folders
 
@@ -170,6 +196,10 @@ Passwords for servers aren't in the file, only `op://` and `bw://` references. O
 
 The file is encrypted with AES-256-GCM, with a key made from the password by Argon2id. Your own copy, in the app's data folder, is encrypted the same way. The app asks for the password once after each start, or gets it from 1Password or Bitwarden if you choose an item under **Sharing**. When someone leaves the team, change the password there, and also the passwords of the servers: they may have kept an older copy. The name of your account on this computer is saved with your changes, for the others to see.
 
+### Your own sign-in
+
+If each person has an account of their own on the servers, right-click the shared folder, or a folder or connection in it, and choose **My sign-in**. It replaces the credentials there for you, and applies to everything inside that uses the folder's. It stays on this computer, and the others neither see it nor are affected by it.
+
 ## Panes and windows
 
 Drag a tab to an edge of a session to split the window, onto another tab strip to move it there, or out of the window to give it a window of its own. Right-clicking a tab offers the same. Sessions stay connected throughout. Closing a detached window puts its tabs back in the main one, and closing the main window closes everything.
@@ -180,7 +210,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 |---|---|
 | `src/` | React UI: tree, tabs, editor, terminal and desktop canvas |
 | `src/layout.ts`, `src/Workspace.tsx` | Panes, tab dragging and passing tabs between windows |
-| `src-tauri/src/windows.rs` | Extra windows and tabs on their way to them |
+| `src-tauri/src/windows.rs`, `src-tauri/src/displays.rs`, `src/FullBar.tsx` | Extra windows, full screen, and tabs on their way to them |
 | `src-tauri/src/model.rs` | Saved document, validation and credential inheritance |
 | `src-tauri/src/import.rs` | Reads `.rdp` files and both Royal TS document layouts, and `import/rdm.rs` exports of Remote Desktop Manager |
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
@@ -192,7 +222,8 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/web.rs`, `src/WebPage.tsx` | Web pages, and filling in sign-ins |
 | `src-tauri/src/session/manage/`, `src/ManagePanel.tsx` | PowerShell, Windows services, Hyper-V and event logs (`src/EventsPanel.tsx`). The `.ps1` files are built into the app |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys, and RDP and VNC certificates |
-| `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard (`clipboard_files.rs` for files over RDP). Each session runs on its own thread |
+| `src-tauri/src/folders.rs`, `src/FoldersDialog.tsx` | Which local folders each RDP server gets |
+| `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard (`clipboard_files.rs` for files over RDP). For RDP also `gateway.rs`, `monitors.rs`, `sound.rs` (played by `src/speaker.ts`) and `drive.rs`, which keeps servers inside the folders they were given. Each session runs on its own thread |
 
 Connections are saved in the system's app config folder (`%APPDATA%\app.gangwayremote.desktop` on Windows). The app used to be called Session Manager: on its first start it copies connections and trusted servers from that version's folder, and leaves the originals there. Set `GANGWAY_DATA_DIR` to use another folder, for example when testing.
 
@@ -201,7 +232,9 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 ## Limits
 
 - Transfers that were cut off start over; they don't resume. Permissions and owners can't be changed in the file panel.
-- RDP has no audio, drive sharing, RD Gateway or multi-monitor support yet.
+- RDP doesn't pass on printers, smart cards, USB devices or the microphone.
+- In shared local folders, Explorer on the server doesn't notice changes made here until you refresh it, and permissions can't be changed from there.
+- An RD Gateway that asks for more than a password, such as a code from a phone, hasn't been tried.
 - The RDP clipboard carries plain text, images and, on Windows, files, but no formatted text. Turn it off per connection for servers you don't trust: they can read whatever you copy while their desktop has the focus, including files you copied before you clicked into it.
 - H.264 for RDP is decoded by Windows itself. On macOS and Linux, servers fall back to RemoteFX.
 - VNC doesn't do RealVNC's or UltraVNC's own sign-in, encryption without a certificate, or resizing the server's desktop to the window. Its clipboard carries only text in Western European characters; others arrive as question marks.

@@ -8,7 +8,7 @@ mod merge;
 mod vault;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::PathBuf,
     sync::{
@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     bitwarden,
-    model::{is_bw_ref, is_op_ref, CredentialMode, Document, Node, NodeKind},
+    model::{is_bw_ref, is_op_ref, CredentialConfig, CredentialMode, Document, Node, NodeKind},
     onepassword,
     store::Store,
     CurrentDocument, DOCUMENT_FILE,
@@ -34,6 +34,7 @@ use file::{Opened, Place, Trouble, Unsettled};
 use merge::Tree;
 
 const LIST_FILE: &str = "shared.json";
+const PERSONAL_FILE: &str = "personal.json";
 pub const EXTENSION: &str = "gangway";
 /// How often to look whether someone else has changed a file.
 const LOOK: Duration = Duration::from_secs(3);
@@ -49,6 +50,14 @@ struct Entry {
     /// Where the password is in 1Password or Bitwarden. Empty to ask for it.
     #[serde(default)]
     password_ref: String,
+}
+
+/// How the person at this computer signs in to something in a shared folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Personal {
+    /// The shared folder that it is in.
+    home: String,
+    credential: CredentialConfig,
 }
 
 struct Share {
@@ -69,6 +78,8 @@ struct Contents {
     /// This computer's own connections.
     own: Document,
     shares: Vec<Arc<Share>>,
+    /// By the id of the connection or folder.
+    personal: BTreeMap<String, Personal>,
     serial: u64,
 }
 
@@ -79,6 +90,7 @@ pub struct View {
     serial: u64,
     document: Document,
     shared: Vec<SharedFile>,
+    personal: BTreeMap<String, CredentialConfig>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -220,6 +232,14 @@ impl Contents {
                 // another changed it.
                 let new = |n: &Node| document.node(&n.id).is_none();
                 let nodes: Vec<Node> = part.nodes.into_iter().filter(new).collect();
+                for node in &nodes {
+                    // Something that has moved elsewhere is no longer the same thing.
+                    let own = self.personal.get(&node.id);
+                    if let Some(own) = own.filter(|own| own.home == entry.id) {
+                        let credential = own.credential.clone();
+                        document.personal.insert(node.id.clone(), credential);
+                    }
+                }
                 document.nodes.extend(nodes);
                 document.tasks.extend(part.tasks);
             }
@@ -233,6 +253,7 @@ impl Contents {
         *app.state::<CurrentDocument>().0.lock().unwrap() = document.clone();
         View {
             serial: self.serial,
+            personal: document.personal.clone(),
             document,
             shared,
         }
@@ -312,6 +333,7 @@ pub fn load_library(
     let list: Vec<Entry> = store.load(LIST_FILE)?.unwrap_or_default();
     let mut contents = library.0.lock().unwrap();
     contents.own = own;
+    contents.personal = store.load(PERSONAL_FILE)?.unwrap_or_default();
     // The page can load again without the app starting again.
     if contents.shares.is_empty() {
         let shares = list.into_iter().map(|e| Arc::new(Share::new(e, None)));
@@ -424,12 +446,14 @@ pub fn shared_create(
             .node(&id)
             .and_then(|n| own.jump(n).ok().flatten())
             .map(|j| j.id.clone());
+        let gateway = own.node(&id).and_then(|n| own.gateway(n)).cloned();
         let root = all.nodes.iter_mut().find(|n| n.id == id).expect("found");
         if root.parent_id.take().is_some() {
             if root.credential.mode == CredentialMode::Inherit && credential != Default::default() {
                 root.credential = credential;
             }
             root.jump = root.jump.take().or(jump);
+            root.gateway = root.gateway.take().or(gateway);
         }
     }
     check_references(&all, &homes(&all, std::slice::from_ref(&id)))?;
@@ -622,6 +646,10 @@ pub fn shared_remove(
     *share.wake.lock().unwrap() = None;
     *share.opened.lock().unwrap() = None;
     let _ = fs::remove_file(copy_path(&store, &id));
+    if contents.personal.values().any(|own| own.home == id) {
+        contents.personal.retain(|_, own| own.home != id);
+        store.save(PERSONAL_FILE, &contents.personal)?;
+    }
     Ok(contents.view(&app))
 }
 
@@ -639,6 +667,40 @@ pub fn shared_resolve(
         opened.resolve(&key, mine)?;
     }
     share.sync_soon();
+    Ok(contents.view(&app))
+}
+
+/// Sets how to sign in to something in a shared folder from this computer. `None` goes by what the
+/// folder says again. Others don't see it.
+#[tauri::command(async)]
+pub fn shared_personal(
+    id: String,
+    credential: Option<CredentialConfig>,
+    app: AppHandle,
+    store: State<Store>,
+    library: State<Library>,
+) -> Result<View, String> {
+    let mut contents = library.0.lock().unwrap();
+    let mut home = None;
+    for share in &contents.shares {
+        if let Some(opened) = &*share.opened.lock().unwrap() {
+            if opened.tree().nodes.contains_key(&id) {
+                home = Some(opened.id.clone());
+                break;
+            }
+        }
+    }
+    let home = home.ok_or("That is no longer in a shared folder.")?;
+    let mut personal = contents.personal.clone();
+    match credential.filter(|c| c.mode != CredentialMode::Inherit) {
+        Some(credential) => {
+            credential.check("your own sign-in")?;
+            personal.insert(id, Personal { home, credential });
+        }
+        None => drop(personal.remove(&id)),
+    }
+    store.save(PERSONAL_FILE, &personal)?;
+    contents.personal = personal;
     Ok(contents.view(&app))
 }
 

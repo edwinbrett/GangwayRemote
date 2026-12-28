@@ -116,6 +116,32 @@ export async function testShared({ check, until, sleep, js, text, press, cdp, bu
     await press("Escape", "Escape", 27);
     await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
 
+    // Ben has an account of his own on the servers.
+    const personal = async (user) => {
+      await rightClick(shareName);
+      await pick("My sign-in");
+      await until("dialog", async () => (await dialog()).includes("Only for you, on this computer."));
+      const set = await js(`(() => { const s = document.querySelector("dialog select"); const was = s.value; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, ${JSON.stringify(user ? "prompt" : "inherit")}); s.dispatchEvent(new Event("change", { bubbles: true })); return was; })()`);
+      if (user) await fill("User name", user);
+      await shot("44-my-sign-in");
+      await save();
+      return set;
+    };
+    const kept = readFileSync(file);
+    await personal("user");
+    await openNode("anykey");
+    await until("password", async () => (await dialog()).includes("Password for user"));
+    await text("pass");
+    await press("Enter", "Enter", 13);
+    await until("shell", async () => (await screen()).includes("SSH-READY"));
+    await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
+    await edit("anykey");
+    const other = await dialog();
+    await button("Cancel");
+    await closed();
+    await sleep(3500);
+    check("Shared: one person can sign in with an account of their own", readFileSync(file).equals(kept) && readFileSync(path.join(benData, "personal.json"), "utf8").includes('"user"') && !other.includes("your own sign-in"));
+
     anna();
     await change("anykey", "Name", "Renamed by Anna");
     asBen();
@@ -191,7 +217,7 @@ export async function testShared({ check, until, sleep, js, text, press, cdp, bu
 
     anna();
     await rightClick(shareName);
-    check("Shared: a shared folder can't be deleted by accident", (await items()) === "New connection,New folder,Edit,Sharing", await items());
+    check("Shared: a shared folder can't be deleted by accident", (await items()) === "New connection,New folder,Edit,Sharing,My sign-in", await items());
     await pick("Sharing");
     await until("settings", async () => (await dialog()).includes("Up to date."));
     await button("Change password…");
@@ -224,6 +250,8 @@ export async function testShared({ check, until, sleep, js, text, press, cdp, bu
     await until("open", async () => (await mark(shareName)) === "Shared");
     await closed();
     check("Shared: unlocks with the password in 1Password", (await row("rsakey")).includes("RSA key"));
+    check("Shared: remembers one's own sign-in", (await personal("")) === "prompt" && !readFileSync(path.join(benData, "personal.json"), "utf8").includes('"user"'));
+    await personal("user");
 
     await rightClick(shareName);
     await pick("Sharing");
@@ -231,7 +259,7 @@ export async function testShared({ check, until, sleep, js, text, press, cdp, bu
     await until("question", async () => (await dialog()).includes("The file stays where it is"));
     await save("Remove");
     await until("empty list", () => js(`document.querySelector(".tree")?.textContent === "No connections yet."`));
-    check("Shared: can be removed from one computer only", existsSync(file) && !readdirSync(benData).some((n) => n.endsWith(".copy")));
+    check("Shared: can be removed from one computer only", existsSync(file) && !readdirSync(benData).some((n) => n.endsWith(".copy")) && readFileSync(path.join(benData, "personal.json"), "utf8").trim() === "{}");
     anna();
     check("Shared: and goes on for the others", (await mark(shareName)) === "Shared" && (await row("anykey")).includes("Renamed"));
   } finally {

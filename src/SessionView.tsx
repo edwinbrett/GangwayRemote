@@ -12,6 +12,7 @@ import { ManagePanel } from "./ManagePanel";
 import { PromptDialog } from "./PromptDialog";
 import { keyboard } from "./keysyms";
 import { SCANCODES } from "./scancodes";
+import { startSpeaker } from "./speaker";
 
 export interface Handle {
   focus: () => void;
@@ -517,6 +518,7 @@ function startDesktop(element: HTMLElement, id: string, symbols: boolean): View 
   };
   density.addEventListener("change", onDensity);
 
+  const speaker = startSpeaker();
   // See `session/picture.rs` for the format.
   const draw = (words: Uint16Array, bytes: ArrayBuffer) => {
     if (canvas.width !== words[2] || canvas.height !== words[3]) {
@@ -553,6 +555,8 @@ function startDesktop(element: HTMLElement, id: string, symbols: boolean): View 
           return void api.sessionAck(id, data.length);
         case 1:
           return void (canvas.style.cursor = pointer(words, bytes));
+        case 4:
+          return speaker.play(words[2] + words[3] * 65536, words[4], new Int16Array(bytes, 12));
         default:
           canvas.style.cursor = words[0] === 2 ? "none" : "default";
       }
@@ -572,6 +576,7 @@ function startDesktop(element: HTMLElement, id: string, symbols: boolean): View 
       observer.disconnect();
       density.removeEventListener("change", onDensity);
       cancelAnimationFrame(frame);
+      speaker.stop();
       canvas.remove();
     },
   };

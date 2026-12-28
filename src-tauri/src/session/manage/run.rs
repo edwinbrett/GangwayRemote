@@ -256,6 +256,7 @@ mod tests {
             width: 80,
             height: 25,
             scale: 100,
+            displays: Vec::new(),
         };
         let mut console = Console::start("cmd.exe /q /k prompt $g", &screen).unwrap();
         console.write(b"echo one%OS%two\r".to_vec());

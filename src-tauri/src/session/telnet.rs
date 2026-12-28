@@ -47,7 +47,7 @@ pub async fn run(
                     writer.write_all(&telnet.encode(&data)).await.map_err(lost)?;
                 }
                 Some(SessionCommand::Resize(size)) => {
-                    *screen = size;
+                    *screen = size.clone();
                     writer.write_all(&telnet.resize(size.width, size.height)).await.map_err(lost)?;
                 }
                 Some(SessionCommand::Ack(n)) => unacked = unacked.saturating_sub(n),

@@ -16,6 +16,18 @@ export function folderJump(nodes: Node[], { id, parentId }: Place): Node | null 
   return null;
 }
 
+/** The address of the gateway set by the nearest folder that says, or null. As `Document::gateway` in model.rs. */
+export function folderGateway(nodes: Node[], parentId: string | null): string | null {
+  const seen = new Set<string>();
+  for (let at = parentId; at && !seen.has(at); ) {
+    seen.add(at);
+    const folder = nodes.find((n) => n.id === at);
+    if (folder?.gateway) return folder.gateway.host.trim() || null;
+    at = folder?.parentId ?? null;
+  }
+  return null;
+}
+
 /** What a connection goes through first on the way back from its server, or null if it is direct. */
 export const jumpOf = (nodes: Node[], node: Place): Node | null =>
   node.kind === "serial" ? null : node.jump === null ? folderJump(nodes, node) : (nodes.find((n) => n.id === node.jump) ?? null);

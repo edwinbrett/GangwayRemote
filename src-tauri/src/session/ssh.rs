@@ -133,7 +133,7 @@ pub async fn run(
                     channel.data_bytes(data).await.map_err(lost)?;
                 }
                 Some(SessionCommand::Resize(size)) => {
-                    *screen = size;
+                    *screen = size.clone();
                     channel.window_change(size.width.into(), size.height.into(), 0, 0).await.map_err(lost)?;
                 }
                 Some(SessionCommand::Ack(n)) => unacked = unacked.saturating_sub(n),

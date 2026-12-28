@@ -3,8 +3,8 @@
 
 use ironrdp::{
     connector::{
-        self, connection_activation::ConnectionActivationState, ClientConnector, ConnectionResult,
-        Credentials as RdpCredentials, DesktopSize,
+        self, connection_activation::ConnectionActivationState, AudioPlaybackMode, ClientConnector,
+        ConnectionResult, Credentials as RdpCredentials, DesktopSize,
     },
     displaycontrol::client::DisplayControlClient,
     dvc::DrdynvcClient,
@@ -25,20 +25,53 @@ use ironrdp_egfx::{
     client::{GraphicsPipelineClient, GraphicsPipelineHandler},
     decode::H264Decoder,
 };
+use ironrdp_rdpdr::{NoopRdpdrBackend, Rdpdr};
+use ironrdp_rdpsnd::client::Rdpsnd;
+use ironrdp_svc::{SvcMessage, SvcProcessorMessages};
 use ironrdp_tokio::{FramedWrite, TokioFramed};
 use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
 use super::{
     clipboard::Sharing,
+    drive::{self, Root},
+    gateway::Limits,
+    monitors,
     picture::{self, add_dirty, encode_frame, Rect, MAX_IN_FLIGHT},
     retry::{caused_by_io, Failure, Retry},
     route::{Route, Wire},
+    sound::Speaker,
     tls, DesktopInput, Screen, SessionCommand, SessionIo,
 };
-use crate::Credentials;
+use crate::{
+    model::{Node, Sound},
+    Credentials,
+};
+
+/// What a connection is set up to share with the server.
+#[derive(Clone)]
+pub struct Options {
+    pub clipboard: bool,
+    pub sound: Sound,
+    pub folders: Vec<Root>,
+}
+
+impl Options {
+    pub fn of(node: &Node, folders: Vec<Root>) -> Self {
+        Self {
+            clipboard: node.share_clipboard,
+            sound: node.sound,
+            folders,
+        }
+    }
+}
+
+/// What to send to the server about its use of folders here.
+type Answers = UnboundedReceiver<SvcMessage>;
 
 type Stream = ironrdp_tls::TlsStream<Wire>;
+
+const CLIENT_NAME: &str = "GangwayRemote";
 
 struct GraphicsHandler;
 impl GraphicsPipelineHandler for GraphicsHandler {}
@@ -81,9 +114,10 @@ fn split_user(credentials: &Credentials) -> (String, Option<String>) {
 fn config(
     credentials: &Credentials,
     password: &str,
-    desktop_size: DesktopSize,
-    scale: u16,
+    screen: &Screen,
+    options: &Options,
 ) -> connector::Config {
+    let (monitor_layout, monitor_extended_layout) = monitors::blocks(&screen.displays).unzip();
     let (username, domain) = split_user(credentials);
     connector::Config {
         credentials: RdpCredentials::UsernamePassword {
@@ -94,16 +128,16 @@ fn config(
         enable_tls: true,
         enable_credssp: true,
         enable_standard_rdp_security: false,
-        desktop_size,
-        monitor_layout: None,
-        desktop_scale_factor: scale.into(),
+        desktop_size: desktop_size(screen.width, screen.height),
+        monitor_layout,
+        desktop_scale_factor: screen.scale.into(),
         desktop_physical_size: None,
         desktop_orientation: None,
         device_scale_factor: None,
-        monitor_extended_layout: None,
+        monitor_extended_layout,
         relative_mouse_input: false,
         client_build: 0,
-        client_name: "GangwayRemote".into(),
+        client_name: CLIENT_NAME.into(),
         keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
@@ -136,7 +170,11 @@ fn config(
         enable_audio_playback: false,
         enable_audio_capture: false,
         redirect_multiple_audio_devices: false,
-        audio_playback_mode: None,
+        audio_playback_mode: Some(match options.sound {
+            Sound::Here => AudioPlaybackMode::Client,
+            Sound::There => AudioPlaybackMode::Server,
+            Sound::Off => AudioPlaybackMode::Disabled,
+        }),
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
@@ -154,11 +192,11 @@ fn config(
 async fn connect(
     route: &mut Route,
     credentials: &mut Credentials,
-    size: DesktopSize,
-    scale: u16,
+    screen: &Screen,
+    options: &Options,
     clipboard: Option<CliprdrClient>,
     io: &SessionIo,
-) -> Result<(ConnectionResult, TokioFramed<Stream>), Failure> {
+) -> Result<(ConnectionResult, TokioFramed<Stream>, Option<Answers>), Failure> {
     let failed = |e: connector::ConnectorError| {
         Failure::signing_in(
             format!("RDP connection failed: {}", e.report()),
@@ -179,9 +217,12 @@ async fn connect(
             .ok_or("Cancelled.")?,
     };
 
-    let stream = route.open(io).await?;
-    let address = stream.address;
     let server = route.server();
+    let (stream, limits) = match &mut route.gateway {
+        Some(gateway) => gateway.open(&server, credentials, &password, io).await?,
+        None => (route.open(io).await?, Limits::default()),
+    };
+    let address = stream.address;
     let host = server.host.as_str();
     let mut framed = TokioFramed::new(stream);
     let display = DisplayControlClient::new(|_| Ok(Vec::new()));
@@ -190,9 +231,23 @@ async fn connect(
     let channels = DrdynvcClient::new()
         .with_dynamic_channel(display)
         .with_dynamic_channel(graphics);
-    let mut connector = ClientConnector::new(config(credentials, &password, size, scale), address)
-        .with_static_channel(channels);
-    if let Some(clipboard) = clipboard {
+    let mut connector =
+        ClientConnector::new(config(credentials, &password, screen, options), address)
+            .with_static_channel(channels);
+    let mut answers = None;
+    if !options.folders.is_empty() && !limits.no_drives {
+        let (devices, outgoing) = drive::start(options.folders.clone(), CLIENT_NAME);
+        connector = connector.with_static_channel(devices);
+        answers = Some(outgoing);
+    } else if options.sound == Sound::Here {
+        // Windows only sends sound to clients that could share devices too.
+        let devices = Rdpdr::new(Box::new(NoopRdpdrBackend), CLIENT_NAME.into());
+        connector = connector.with_static_channel(devices);
+    }
+    if options.sound == Sound::Here {
+        connector = connector.with_static_channel(Rdpsnd::new(Box::new(Speaker(io.clone()))));
+    }
+    if let Some(clipboard) = clipboard.filter(|_| !limits.no_clipboard) {
         connector = connector.with_static_channel(clipboard);
     }
     let upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
@@ -225,7 +280,7 @@ async fn connect(
     .and_then(connector::ConnectionOutcome::into_connected)
     .map_err(failed)?;
     credentials.password = Some(password);
-    Ok((result, framed))
+    Ok((result, framed, answers))
 }
 
 impl From<InclusiveRectangle> for Rect {
@@ -277,20 +332,15 @@ pub async fn run(
     route: &mut Route,
     credentials: &mut Credentials,
     screen: &mut Screen,
-    share_clipboard: bool,
+    options: &Options,
     io: &SessionIo,
     commands: &mut UnboundedReceiver<SessionCommand>,
 ) -> Result<(), Failure> {
     let lost = |e: std::io::Error| Failure::lost(format!("The connection was lost: {e}"));
-    let Screen {
-        width,
-        height,
-        scale,
-    } = *screen;
     let fail = |e: ironrdp::session::SessionError| format!("RDP error: {}", e.report());
-    let (mut clipboard, channel) = share_clipboard.then(Sharing::new).unzip();
-    let size = desktop_size(width, height);
-    let (connection, framed) = connect(route, credentials, size, scale, channel, io).await?;
+    let (mut clipboard, channel) = options.clipboard.then(Sharing::new).unzip();
+    let (connection, framed, mut answers) =
+        connect(route, credentials, screen, options, channel, io).await?;
 
     let (mut reader, mut writer) = ironrdp_tokio::split_tokio_framed(framed);
     let size = connection.desktop_size;
@@ -312,13 +362,13 @@ pub async fn run(
     let mut in_flight = 0usize;
     // The last pointer sent, for the next window to show this session.
     let mut pointer = picture::default_pointer();
-    let mut current_scale = scale;
+    let mut current = screen.clone();
     let mut redraw = (
         connection.refresh_rect_support,
         connection.suppress_output_support,
     );
     // Kept until the server is ready for it, which is some time after signing in.
-    let mut resize: Option<(DesktopSize, u16)> = None;
+    let mut resize: Option<Screen> = None;
 
     let mut tidy = tokio::time::interval(std::time::Duration::from_secs(5));
 
@@ -351,8 +401,8 @@ pub async fn run(
                     stage.process_fastpath_input(&mut image, &events).map_err(fail)?
                 }
                 Some(SessionCommand::Resize(size)) => {
-                    *screen = size;
-                    resize = Some((desktop_size(size.width, size.height), size.scale));
+                    *screen = size.clone();
+                    resize = Some(size);
                     Vec::new()
                 }
                 Some(SessionCommand::Ack(_)) => {
@@ -368,6 +418,16 @@ pub async fn run(
                 Some(SessionCommand::Input(_) | SessionCommand::Break | SessionCommand::Retry) => Vec::new(),
                 None => return Ok(()),
             },
+            Some(answer) = async {
+                match &mut answers {
+                    Some(answers) => answers.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => vec![ActiveStageOutput::ResponseFrame(
+                stage
+                    .process_svc_processor_messages(SvcProcessorMessages::<Rdpdr>::new(vec![answer]))
+                    .map_err(fail)?,
+            )],
             // Someone pastes files here, for example. Dealt with below.
             _ = async {
                 match &mut clipboard {
@@ -386,17 +446,30 @@ pub async fn run(
         };
 
         // Servers that can't resize never take this. The UI scales the picture instead.
-        if let Some((size, scale)) = resize {
-            let (width, height) = (size.width.into(), size.height.into());
-            let unchanged =
-                (size.width, size.height, scale) == (image.width(), image.height(), current_scale);
+        if let Some(next) = &resize {
+            let size = desktop_size(next.width, next.height);
+            let unchanged = (next.scale, &next.displays) == (current.scale, &current.displays)
+                && (!next.displays.is_empty()
+                    || (size.width, size.height) == (image.width(), image.height()));
             if unchanged {
                 resize = None;
-            } else if let Some(frame) = stage.encode_resize(width, height, Some(scale.into()), None)
-            {
-                resize = None;
-                current_scale = scale;
-                outputs.push(ActiveStageOutput::ResponseFrame(frame.map_err(fail)?));
+            } else {
+                // A server may not take so many displays, or such large ones. Then it gets a single
+                // one of the same size, rather than a desktop on some of them.
+                let most = stage
+                    .display_control_capabilities()
+                    .map_or(0, |c| c.max_num_monitors() as usize);
+                let several = monitors::layout(&next.displays)
+                    .filter(|_| next.displays.len() <= most)
+                    .and_then(|layout| stage.encode_monitor_layout(&layout)?.ok());
+                let frame = several.map(Ok).or_else(|| {
+                    let (width, height) = (size.width.into(), size.height.into());
+                    stage.encode_resize(width, height, Some(next.scale.into()), None)
+                });
+                if let Some(frame) = frame {
+                    outputs.push(ActiveStageOutput::ResponseFrame(frame.map_err(fail)?));
+                    current = resize.take().expect("checked");
+                }
             }
         }
         if let Some(clipboard) = &mut clipboard {

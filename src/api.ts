@@ -31,16 +31,28 @@ export interface Node {
   credential: Credential;
   notes: string;
   shareClipboard: boolean;
+  /** RDP only: where to play what the server plays. */
+  sound: "here" | "there" | "off";
+  /** RDP only: open in full screen on every display. */
+  allDisplays: boolean;
   /** VNC only: watch without touching. */
   viewOnly: boolean;
   autoReconnect: boolean;
   /** The SSH connection to go through. Empty to connect directly, null for the folder's. */
   jump: string | null;
+  /** The Remote Desktop Gateway for RDP. An empty host is none, null is the folder's. */
+  gateway: Gateway | null;
   /** SSH only. */
   tunnels: Tunnel[];
   serial: Serial;
   /** From quick connect, and not saved. */
   quick?: true;
+}
+
+export interface Gateway {
+  host: string;
+  /** "inherit" signs in as at the server. */
+  credential: Credential;
 }
 
 /** How a serial port is set up. The other end has to be set the same. */
@@ -81,7 +93,8 @@ export interface Document {
 
 export type Prompt =
   | { kind: "text"; title: string; label: string; secret: boolean }
-  | { kind: "trust"; title: string; message: string; fingerprint: string; changed: boolean };
+  | { kind: "trust"; title: string; message: string; fingerprint: string; changed: boolean }
+  | { kind: "confirm"; title: string; message: string; yes: string; no: string };
 
 export type SessionEvent =
   | { type: "status"; message: string }
@@ -140,6 +153,8 @@ export const badge = (kind: Kind) => BADGES[kind] ?? kind.toUpperCase();
 export const isManaged = (kind: Kind) => kind === "powershell" || kind === "hyperv" || kind === "services" || kind === "events";
 export const isDesktop = (kind: Kind) => kind === "rdp" || kind === "vnc";
 
+export const NO_CREDENTIAL: Credential = { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "", sshAgent: false, agentApp: "onepassword", agentKey: "", agentKeyName: "" };
+
 export const newNode = (kind: Kind, parentId: string | null): Node => ({
   id: crypto.randomUUID(),
   parentId,
@@ -147,12 +162,15 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   kind,
   host: "",
   port: null,
-  credential: { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "", sshAgent: false, agentApp: "onepassword", agentKey: "", agentKeyName: "" },
+  credential: NO_CREDENTIAL,
   notes: "",
   shareClipboard: true,
+  sound: "here",
+  allDisplays: false,
   viewOnly: false,
   autoReconnect: true,
   jump: null,
+  gateway: null,
   tunnels: [],
   serial: { baud: 9600, dataBits: 8, parity: "none", stopBits: 1, flow: "none" },
 });
@@ -188,6 +206,8 @@ export interface Library {
   serial: number;
   document: Document;
   shared: SharedFile[];
+  /** How this computer signs in to things in shared folders, by id, where it isn't as the folder says. */
+  personal: Record<string, Credential>;
 }
 export const loadLibrary = () => invoke<Library>("load_library");
 /** `before` is what the change was made to. */
@@ -201,7 +221,17 @@ export const sharedSettings = (id: string, path: string, passwordRef: string) =>
 export const sharedPassword = (id: string, password: string) => invoke<Library>("shared_password", { id, password });
 export const sharedRemove = (id: string) => invoke<Library>("shared_remove", { id });
 export const sharedResolve = (id: string, key: string, mine: boolean) => invoke<Library>("shared_resolve", { id, key, mine });
+/** Null goes by what the shared folder says again. */
+export const sharedPersonal = (id: string, credential: Credential | null) => invoke<Library>("shared_personal", { id, credential });
 /** Null if nothing was chosen. The name is for a new file. */
+/** A folder on this computer that a server may use. */
+export interface LocalFolder {
+  path: string;
+  readOnly: boolean;
+}
+export const foldersGet = (id: string) => invoke<LocalFolder[]>("folders_get", { id });
+export const foldersSet = (id: string, folders: LocalFolder[]) => invoke<void>("folders_set", { id, folders });
+
 export const pickShared = (name: string | null) => invoke<string | null>("pick_shared", { name });
 
 /** What is saved now, for windows that don't hold it themselves. */
@@ -286,6 +316,24 @@ export interface MovingTab {
   node: Node;
   resume: Resume;
   files?: FilesView;
+  full?: Full;
+}
+/** A tab that fills the screen, in a window made for it. */
+export interface Full {
+  all: boolean;
+  /** The window to go back to. Null for one of its own. */
+  back: string | null;
+}
+/** Where a new window goes. */
+export type Place = "anywhere" | "cursor" | "full" | "all";
+/** In real pixels. */
+export interface Display {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale: number;
+  primary: boolean;
 }
 
 type OnEvent = (event: SessionEvent) => void;
@@ -352,8 +400,9 @@ export const attachSession = (id: string, onEvent: OnEvent, onData: OnData) =>
   invoke<boolean>("attach_session", { id, ...channels(onEvent, onData) });
 
 /** Passes a tab to the window with this label, or to a new window. */
-export const handOff = (tab: MovingTab, to: string | null, atCursor: boolean) =>
-  invoke<void>("hand_off", { tab, sessionId: tab.resume.sessionId, to, atCursor });
+export const handOff = (tab: MovingTab, to: string | null, place: Place) =>
+  invoke<void>("hand_off", { tab, sessionId: tab.resume.sessionId, to, place });
+export const displays = () => invoke<Display[]>("displays");
 export const takeHandoffs = () => invoke<MovingTab[]>("take_handoffs");
 export const windowUnderCursor = () => invoke<string | null>("window_under_cursor");
 export const otherWindows = () => invoke<number>("other_windows");

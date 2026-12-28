@@ -1,7 +1,7 @@
 //! The saved document: a flat list of folders and connections linked by parent id.
 //! Secrets never appear here, only `op://` (1Password) and `bw://` (Bitwarden) references to them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +101,19 @@ pub struct CredentialConfig {
     pub agent_key_name: String,
 }
 
+impl CredentialConfig {
+    pub fn check(&self, name: &str) -> Result<(), String> {
+        let password = &self.password_ref;
+        if password.is_empty() || is_op_ref(password) || is_bw_ref(password) {
+            return Ok(());
+        }
+        // Do not echo the value: it is probably a real password.
+        Err(format!(
+            "The password for \"{name}\" must be an op:// or bw:// reference, not the password itself."
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -120,6 +133,12 @@ pub struct Node {
     /// RDP and VNC.
     #[serde(default = "yes")]
     pub share_clipboard: bool,
+    /// RDP only: where to play what the server plays.
+    #[serde(default)]
+    pub sound: Sound,
+    /// RDP only: open in full screen on every display.
+    #[serde(default)]
+    pub all_displays: bool,
     /// VNC only: watch without touching.
     #[serde(default)]
     pub view_only: bool,
@@ -129,11 +148,33 @@ pub struct Node {
     /// The SSH connection to go through. Empty to connect directly, `None` for the folder's.
     #[serde(default)]
     pub jump: Option<String>,
+    /// The Remote Desktop Gateway for RDP. `None` for the folder's.
+    #[serde(default)]
+    pub gateway: Option<Gateway>,
     /// SSH only.
     #[serde(default)]
     pub tunnels: Vec<Tunnel>,
     #[serde(default)]
     pub serial: Serial,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Gateway {
+    /// With a port if it isn't 443. Empty to use no gateway.
+    pub host: String,
+    /// `Inherit` is to sign in as at the server.
+    pub credential: CredentialConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sound {
+    #[default]
+    Here,
+    /// On the remote computer.
+    There,
+    Off,
 }
 
 /// How a serial port is set up. The other end has to be set the same.
@@ -217,6 +258,10 @@ pub struct Document {
     pub nodes: Vec<Node>,
     #[serde(default)]
     pub tasks: Vec<Task>,
+    /// How the person at this computer signs in to things in shared folders, by id. It takes the
+    /// place of what the folder's file says, and is never saved with it.
+    #[serde(skip)]
+    pub personal: BTreeMap<String, CredentialConfig>,
 }
 
 impl Default for Document {
@@ -225,6 +270,7 @@ impl Default for Document {
             version: DOCUMENT_VERSION,
             nodes: Vec::new(),
             tasks: Vec::new(),
+            personal: Default::default(),
         }
     }
 }
@@ -250,8 +296,9 @@ impl Document {
             if !seen.insert(node.id.as_str()) {
                 break;
             }
-            if node.credential.mode != CredentialMode::Inherit {
-                return node.credential.clone();
+            let credential = self.personal.get(&node.id).unwrap_or(&node.credential);
+            if credential.mode != CredentialMode::Inherit {
+                return credential.clone();
             }
             current = node.parent_id.as_deref().and_then(|p| self.node(p));
         }
@@ -292,6 +339,22 @@ impl Document {
         Ok(None)
     }
 
+    /// The Remote Desktop Gateway to use, if any.
+    pub fn gateway<'a>(&'a self, node: &'a Node) -> Option<&'a Gateway> {
+        if node.kind != NodeKind::Rdp && node.kind != NodeKind::Folder {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut current = Some(node);
+        while let Some(at) = current.filter(|at| seen.insert(at.id.as_str())) {
+            if let Some(gateway) = &at.gateway {
+                return Some(gateway).filter(|g| !g.host.trim().is_empty());
+            }
+            current = at.parent_id.as_deref().and_then(|p| self.node(p));
+        }
+        None
+    }
+
     /// The SSH connections to go through, nearest to this computer first.
     pub fn jumps(&self, node: &Node) -> Result<Vec<&Node>, String> {
         let mut jumps: Vec<&Node> = Vec::new();
@@ -321,13 +384,11 @@ impl Document {
             if node.id.is_empty() || !ids.insert(node.id.as_str()) {
                 return Err(format!("\"{}\" has a missing or duplicate id.", node.name));
             }
-            let password = &node.credential.password_ref;
-            if !password.is_empty() && !is_op_ref(password) && !is_bw_ref(password) {
-                // Do not echo the value: it is probably a real password.
-                return Err(format!(
-                    "The password for \"{}\" must be an op:// or bw:// reference, not the password itself.",
-                    node.name
-                ));
+            node.credential.check(&node.name)?;
+            if let Some(gateway) = &node.gateway {
+                gateway
+                    .credential
+                    .check(&format!("the gateway of {}", node.name))?;
             }
         }
         for node in &self.nodes {
@@ -409,9 +470,12 @@ mod tests {
             credential: CredentialConfig::default(),
             notes: String::new(),
             share_clipboard: true,
+            sound: Sound::Here,
+            all_displays: false,
             view_only: false,
             auto_reconnect: true,
             jump: None,
+            gateway: None,
             tunnels: Vec::new(),
             serial: Serial::default(),
         }
@@ -422,6 +486,7 @@ mod tests {
             version: DOCUMENT_VERSION,
             nodes,
             tasks: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -550,5 +615,50 @@ mod tests {
         assert!(doc(vec![node("x", Some("gone"), NodeKind::Ssh)])
             .validate()
             .is_err());
+    }
+
+    #[test]
+    fn a_gateway_comes_from_the_nearest_folder_that_says() {
+        let gateway = |host: &str| {
+            Some(Gateway {
+                host: host.into(),
+                ..Default::default()
+            })
+        };
+        let mut site = node("site", None, NodeKind::Folder);
+        site.gateway = gateway("gw");
+        let mut direct = node("direct", Some("site"), NodeKind::Rdp);
+        direct.gateway = gateway("");
+        let mut other = node("other", Some("inner"), NodeKind::Rdp);
+        other.gateway = gateway("gw2");
+        let inner = node("inner", Some("site"), NodeKind::Folder);
+        let rdp = node("rdp", Some("inner"), NodeKind::Rdp);
+        let ssh = node("ssh", Some("site"), NodeKind::Ssh);
+        let d = doc(vec![site, direct, inner, other, rdp, ssh]);
+        let host = |id: &str| d.gateway(d.node(id).unwrap()).map(|g| g.host.as_str());
+        assert_eq!(host("rdp"), Some("gw"));
+        assert_eq!(host("other"), Some("gw2"));
+        assert_eq!((host("direct"), host("ssh")), (None, None));
+    }
+
+    #[test]
+    fn a_personal_sign_in_goes_before_what_is_shared() {
+        let mut team = node("team", None, NodeKind::Folder);
+        team.credential.mode = CredentialMode::OnePassword;
+        team.credential.username = "shared".into();
+        let mut own = node("own", Some("team"), NodeKind::Ssh);
+        own.credential.mode = CredentialMode::Prompt;
+        own.credential.username = "service".into();
+        let mut d = doc(vec![team, own, node("ssh", Some("team"), NodeKind::Ssh)]);
+        let mine = CredentialConfig {
+            mode: CredentialMode::Prompt,
+            username: "ana".into(),
+            ..Default::default()
+        };
+        d.personal.insert("team".into(), mine);
+        assert_eq!(d.effective_credential("ssh").username, "ana");
+        // What has credentials of its own keeps them.
+        assert_eq!(d.effective_credential("own").username, "service");
+        assert!(!serde_json::to_string(&d).unwrap().contains("ana"));
     }
 }

@@ -1,4 +1,6 @@
 mod bitwarden;
+mod displays;
+mod folders;
 mod import;
 mod model;
 mod onepassword;
@@ -20,6 +22,7 @@ use model::{
     is_bw_ref, is_op_ref, AgentApp, CredentialConfig, CredentialMode, Document, Node, NodeKind,
 };
 use session::{
+    gateway::Gateway,
     retry,
     route::{Hop, Route},
     Answer, DesktopInput, Link, Running, Screen, Sent, SessionCommand, SessionEvent, SessionIo,
@@ -220,7 +223,21 @@ async fn run_session(
         host: node.host.trim().into(),
         port: node.effective_port(),
         hops: resolve_hops(jumps, io).await?,
+        gateway: None,
     };
+    if let Some(gateway) = node.gateway.clone().filter(|g| !g.host.trim().is_empty()) {
+        if !route.hops.is_empty() {
+            return Err("This connection has both a jump host and an RD Gateway, which can't be used together. Set one of them to None.".into());
+        }
+        let name = format!("{} (gateway)", gateway.host.trim());
+        route.gateway = Some(Gateway {
+            address: gateway.host.trim().into(),
+            credentials: match gateway.credential.mode {
+                CredentialMode::Inherit => None,
+                _ => Some(resolve_credentials(gateway.credential, name, true, io).await?),
+            },
+        });
+    }
     let jumped = !route.hops.is_empty();
     let managed = node.kind.is_managed();
     let mut credentials = match node.kind {
@@ -247,6 +264,10 @@ async fn run_session(
     } else {
         None
     };
+    let folders = match node.kind {
+        NodeKind::Rdp => folders::of(&node, io).await?,
+        _ => Vec::new(),
+    };
     let mut policy = retry::Policy::default();
     loop {
         let result = match &mut credentials {
@@ -270,8 +291,9 @@ async fn run_session(
                 session::vnc::run(&mut route, credentials, options, io, commands).await
             }
             Some(credentials) => {
-                let share = node.share_clipboard;
-                session::rdp::run(&mut route, credentials, &mut screen, share, io, commands).await
+                let options = session::rdp::Options::of(&node, folders.clone());
+                session::rdp::run(&mut route, credentials, &mut screen, &options, io, commands)
+                    .await
             }
         };
         let Err(failure) = result else {
@@ -311,7 +333,7 @@ fn find_node(
 ) -> Result<(Node, CredentialConfig, Vec<SignIn>), String> {
     let state = app.state::<CurrentDocument>();
     let document = state.0.lock().unwrap();
-    let (node, credential) = match (document.node(id), quick) {
+    let (mut node, credential) = match (document.node(id), quick) {
         (Some(node), _) => (node.clone(), document.effective_credential(id)),
         (None, Some(node)) => (node.clone(), node.credential),
         (None, None) => return Err("That connection no longer exists.".into()),
@@ -321,6 +343,7 @@ fn find_node(
         .into_iter()
         .map(|jump| (jump.clone(), document.effective_credential(&jump.id)))
         .collect();
+    node.gateway = document.gateway(&node).cloned();
     Ok((node, credential, jumps))
 }
 
@@ -359,11 +382,17 @@ async fn open_session(
         .unwrap()
         .insert(session_id.clone(), running);
     let io = SessionIo::new(session_id.clone(), app.clone(), link);
-    let screen = Screen {
+    let screen = if node.kind == NodeKind::Rdp && node.all_displays {
+        Screen::over(displays::displays(app.clone()))
+    } else {
+        None
+    };
+    let screen = screen.unwrap_or(Screen {
         width,
         height,
         scale,
-    };
+        displays: Vec::new(),
+    });
 
     // A thread each: IronRDP's futures can't move between threads, and decoding its graphics
     // would otherwise hold up other sessions.
@@ -396,12 +425,23 @@ fn session_input_bytes(id: String, data: String, sessions: State<Sessions>) {
 }
 
 #[tauri::command]
-fn session_resize(id: String, width: u16, height: u16, scale: u16, sessions: State<Sessions>) {
-    let screen = Screen {
-        width,
-        height,
-        scale,
-    };
+fn session_resize(
+    id: String,
+    width: u16,
+    height: u16,
+    scale: u16,
+    window: WebviewWindow,
+    sessions: State<Sessions>,
+) {
+    let screen = windows::is_over_all(window.label())
+        .then(|| Screen::over(displays::displays(window.app_handle().clone())))
+        .flatten()
+        .unwrap_or(Screen {
+            width,
+            height,
+            scale,
+            displays: Vec::new(),
+        });
     sessions.send(&id, SessionCommand::Resize(screen));
 }
 
@@ -514,7 +554,10 @@ pub fn run() {
             shared::shared_password,
             shared::shared_remove,
             shared::shared_resolve,
+            shared::shared_personal,
             shared::pick_shared,
+            folders::folders_get,
+            folders::folders_set,
             current_document,
             read_import,
             op_vaults,
@@ -548,6 +591,7 @@ pub fn run() {
             session::files::show_local,
             session::files::pick_files,
             session::files::pick_folder,
+            displays::displays,
             windows::hand_off,
             windows::take_handoffs,
             windows::window_under_cursor,

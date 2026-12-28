@@ -6,6 +6,10 @@ use ironrdp_egfx::{
     pdu::{Avc420Region, CapabilitiesAdvertisePdu, CapabilitySet},
     server::{GraphicsPipelineHandler, GraphicsPipelineServer},
 };
+use ironrdp_rdpsnd::{
+    pdu::{AudioFormat, WaveFormat},
+    server::{NegotiatedFormat, RdpsndError, RdpsndServerHandler, RdpsndServerMessage},
+};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -17,9 +21,10 @@ type Events = Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>;
 #[derive(Clone, Default, Debug)]
 pub struct Remote {
     pub events: Events,
+    pub drives: Arc<Mutex<crate::drives::Shared>>,
 }
 
-fn send(events: &Events, event: ServerEvent) {
+pub fn send(events: &Events, event: ServerEvent) {
     if let Some(tx) = events.lock().unwrap().as_ref() {
         let _ = tx.send(event);
     }
@@ -78,15 +83,20 @@ impl GfxServerFactory for Remote {
     }
 }
 
+/// Left, top, width and height of a part of the desktop.
+pub type Part = (u16, u16, u16, u16);
+
 pub struct Screen {
     server: GfxServerHandle,
     events: Events,
-    surface: Option<(u16, DesktopSize, OpenH264Encoder)>,
+    /// One for each display, as Windows does it.
+    surfaces: Vec<(u16, Part, OpenH264Encoder)>,
+    size: Option<DesktopSize>,
     start: Instant,
 }
 impl Screen {
     pub fn new(server: GfxServerHandle, events: Events) -> Self {
-        Screen { server, events, surface: None, start: Instant::now() }
+        Screen { server, events, surfaces: Vec::new(), size: None, start: Instant::now() }
     }
     pub fn ready(&self) -> bool {
         self.server.lock().unwrap().is_ready()
@@ -94,25 +104,28 @@ impl Screen {
     pub fn busy(&self) -> bool {
         self.server.lock().unwrap().should_backpressure()
     }
-    pub fn paint(&mut self, size: DesktopSize, click: Option<(u16, u16)>, f: impl Fn(u16, u16) -> (u8, u8, u8)) {
+    pub fn paint(&mut self, size: DesktopSize, parts: &[Part], click: Option<(u16, u16)>, f: impl Fn(u16, u16) -> (u8, u8, u8)) {
         let began = Instant::now();
         let mut server = self.server.lock().unwrap();
-        if self.surface.as_ref().is_none_or(|(_, s, _)| *s != size) {
-            if let Some((id, ..)) = self.surface.take() {
+        if self.size != Some(size) || self.surfaces.iter().map(|s| &s.1).ne(parts) {
+            for (id, ..) in self.surfaces.drain(..) {
                 server.delete_surface(id);
             }
             server.resize(size.width, size.height);
-            let id = server.create_surface(size.width, size.height).expect("surface");
-            server.map_surface_to_output(id, 0, 0);
-            println!("rdp surface {size:?}, H.264 {}", server.supports_avc420());
-            self.surface = Some((id, size, OpenH264Encoder::new().expect("encoder")));
+            for part in parts {
+                let id = server.create_surface(part.2, part.3).expect("surface");
+                server.map_surface_to_output(id, part.0.into(), part.1.into());
+                self.surfaces.push((id, *part, OpenH264Encoder::new().expect("encoder")));
+            }
+            self.size = Some(size);
+            println!("rdp surface {size:?} in {}, H.264 {}", parts.len(), server.supports_avc420());
         }
-        let (id, _, encoder) = self.surface.as_mut().unwrap();
+        for (id, (left, top, width, height), encoder) in &mut self.surfaces {
         // H.264 needs even sizes. The spare row is outside the region below.
-        let (w, h) = (size.width.next_multiple_of(2), size.height.next_multiple_of(2));
+        let (w, h) = (width.next_multiple_of(2), height.next_multiple_of(2));
         let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-        for y in 0..h {
-            for x in 0..w {
+        for y in *top..*top + h {
+            for x in *left..*left + w {
                 let marked = click.is_some_and(|(cx, cy)| x.abs_diff(cx) < 20 && y.abs_diff(cy) < 20);
                 let (r, g, b) = if marked { (0, 0, 0) } else { f(x, y) };
                 rgba.extend([r, g, b, 255]);
@@ -121,10 +134,11 @@ impl Screen {
         let h264 = encoder.encode(EncodeFrame { data: &rgba, width: w.into(), height: h.into() }).expect("encode");
         if !h264.is_empty() {
             let time = self.start.elapsed().as_millis() as u32;
-            let sent = server.try_send_avc420_frame(*id, &h264, &[Avc420Region::full_frame(size.width, size.height, 22)], time);
+            let sent = server.try_send_avc420_frame(*id, &h264, &[Avc420Region::full_frame(*width, *height, 22)], time);
             if let Err(e) = sent {
                 println!("rdp frame refused: {e:?}");
             }
+        }
         }
         if click.is_some() {
             println!("rdp click painted and encoded in {} ms", began.elapsed().as_millis());
@@ -134,6 +148,59 @@ impl Screen {
         drop(server);
         let messages = ironrdp_dvc::encode_dvc_messages(channel, messages, ironrdp_svc::ChannelFlags::empty()).expect("dvc");
         send(&self.events, ServerEvent::Egfx(EgfxServerMessage::SendMessages { messages }));
+    }
+}
+
+// ---- sound
+impl SoundServerFactory for Remote {
+    fn build_backend(&self) -> Box<dyn RdpsndServerHandler> {
+        Box::new(Player)
+    }
+}
+#[derive(Debug)]
+struct Player;
+static PCM: std::sync::LazyLock<Vec<AudioFormat>> = std::sync::LazyLock::new(|| {
+    let format = |format, bits: u16| AudioFormat {
+        format,
+        n_channels: 2,
+        n_samples_per_sec: 44100,
+        n_avg_bytes_per_sec: 44100 * u32::from(bits / 4),
+        n_block_align: bits / 4,
+        bits_per_sample: bits,
+        data: None,
+    };
+    vec![format(WaveFormat::ALAW, 8), format(WaveFormat::PCM, 8), format(WaveFormat::PCM, 16)]
+});
+impl RdpsndServerHandler for Player {
+    fn get_formats(&self) -> &[AudioFormat] {
+        &PCM
+    }
+    fn choose_format<'a>(&mut self, common: &'a [NegotiatedFormat]) -> Option<&'a NegotiatedFormat> {
+        println!("rdp sound formats {:?}", common.iter().map(|c| c.format().bits_per_sample).collect::<Vec<_>>());
+        common.iter().find(|c| c.format().bits_per_sample == 16)
+    }
+    fn start(&mut self, _: &NegotiatedFormat) -> Result<(), Box<dyn RdpsndError>> {
+        println!("rdp sound ready");
+        Ok(())
+    }
+    fn stop(&mut self) {}
+    fn wave_confirm(&mut self, block: u8, _: u16) {
+        if block == 9 {
+            println!("rdp sound confirmed");
+        }
+    }
+}
+impl Remote {
+    /// Half a second, too quiet to notice: 1 on the left and -2 on the right.
+    pub fn play(&self) {
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            for piece in 0..10u32 {
+                let data = [1, 0, 0xfe, 0xff].repeat(2205);
+                send(&events, ServerEvent::Rdpsnd(RdpsndServerMessage::Wave(data, piece * 50)));
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        });
     }
 }
 

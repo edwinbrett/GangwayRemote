@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import * as api from "./api";
 import { BroadcastDialog } from "./BroadcastDialog";
+import { FullBar } from "./FullBar";
 import * as layouts from "./layout";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
@@ -25,6 +26,8 @@ interface Tab {
   command?: string;
   /** Gets what is typed in the others that have this, and the other way round. */
   broadcast?: boolean;
+  /** It fills this window, which has nothing else. */
+  full?: api.Full;
   /** Changes when the view has to start over with the same tab. */
   version: number;
 }
@@ -87,6 +90,10 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<{ title: string; text: string } | null>(null);
   const [closing, setClosing] = useState(0);
+  /** Only known once a menu needs it. */
+  const [displays, setDisplays] = useState(0);
+  /** The middle of the display for messages, when this window covers several. */
+  const [middle, setMiddle] = useState<React.CSSProperties>({});
   const element = useRef<HTMLDivElement>(null);
   const handles = useRef(new Map<string, Handle>());
   const moving = useRef(new Set<string>());
@@ -158,7 +165,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   const toggleFiles = (id: string) => setFiles(id, (old) => ({ ...old, open: !old.open }));
 
   /** Moves a tab, with its session still running, to another window. */
-  const send = async (id: string, to: string | null, atCursor = false) => {
+  const send = async (id: string, to: string | null, place: api.Place = "anywhere") => {
     const tab = latest.current.tabs.find((t) => t.id === id);
     const handle = handles.current.get(id);
     if (!tab || !handle || moving.current.has(id)) return;
@@ -166,23 +173,76 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
     const resume = await handle.release();
     try {
       const files = latest.current.tabs.find((t) => t.id === id)?.files;
-      await api.handOff({ node: tab.node, resume, files }, to, atCursor);
+      const fills = place === "full" || place === "all";
+      // A window with only this tab closes, so it can't be gone back to.
+      const back = detached && latest.current.tabs.length === 1 ? null : getCurrentWindow().label;
+      const full = fills ? { all: place === "all", back } : undefined;
+      // Whoever leaves full screen doesn't want it again after connecting again.
+      const node = tab.full && resume.status.state !== "closed" ? { ...tab.node, allDisplays: false } : tab.node;
+      await api.handOff({ node, resume, files, full }, to, place);
       remove(id);
     } catch (e) {
       setError({ title: "Tab not moved", text: `The tab couldn't be moved: ${e}` });
       // Pick the session up again here.
-      change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === id ? { ...t, resume, version: t.version + 1 } : t)) }));
+      change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === id ? { ...t, node: { ...t.node, allDisplays: false }, resume, version: t.version + 1 } : t)) }));
     } finally {
       moving.current.delete(id);
     }
   };
 
+  const showFull = (id: string, all: boolean) => send(id, null, all ? "all" : "full");
+  const leaveFull = (tab: Tab) => send(tab.id, tab.full!.back);
+  /** A connection can be set to open on all displays, and one that ends has no use for them. */
+  const onState = async (id: string, next: api.Status["state"]) => {
+    const tab = latest.current.tabs.find((t) => t.id === id);
+    if (!tab) return;
+    if (tab.full) return next === "closed" ? leaveFull(tab) : undefined;
+    if (next !== "connected" || tab.node.kind !== "rdp" || !tab.node.allDisplays) return;
+    if ((await api.displays()).length > 1) await showFull(id, true);
+  };
+  const toggleFull = () => {
+    const { tabs, layout, focused } = latest.current;
+    const tab = tabs.find((t) => t.id === layouts.panes(layout).find((p) => p.id === focused)?.active);
+    if (!tab || !api.isDesktop(tab.node.kind) || tab.state !== "connected") return;
+    // So that the server doesn't take these keys as held down.
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (tab.full) leaveFull(tab);
+    else showFull(tab.id, false);
+  };
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.code !== "Pause" || !event.ctrlKey || !event.altKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleFull();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const full = state.tabs.find((t) => t.full);
+  const overAll = !!full?.full!.all;
+  useEffect(() => {
+    if (!overAll) return;
+    api.displays().then((all) => {
+      const main = all.find((d) => d.primary) ?? all[0];
+      const [left, top] = [Math.min(...all.map((d) => d.x)), Math.min(...all.map((d) => d.y))];
+      const css = (pixels: number) => `${pixels / window.devicePixelRatio}px`;
+      setMiddle({
+        "--middle": css(main.x - left + main.width / 2),
+        "--top": css(main.y - top),
+        "--center": css(main.y - top + main.height / 2),
+        "--bottom": css(main.y - top + main.height),
+      } as React.CSSProperties);
+    });
+  }, [overAll]);
+
   // Tabs coming from other windows.
   const adopted = useRef(false);
   useEffect(() => {
     const adopt = async () => {
-      for (const { node, resume, files } of await api.takeHandoffs()) {
-        add({ id: crypto.randomUUID(), node, resume, files, state: resume.status.state, version: 0 });
+      for (const { node, resume, files, full } of await api.takeHandoffs()) {
+        add({ id: crypto.randomUUID(), node, resume, files, full, state: resume.status.state, version: 0 });
         adopted.current = true;
       }
     };
@@ -232,7 +292,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   }, []);
 
   const measured = layouts.measure(state.layout, { x: 0, y: 0, ...area });
-  const body = (rect: layouts.Rect): layouts.Rect => ({ ...rect, y: rect.y + STRIP, height: Math.max(0, rect.height - STRIP) });
+  const body = (rect: layouts.Rect): layouts.Rect => (full ? rect : { ...rect, y: rect.y + STRIP, height: Math.max(0, rect.height - STRIP) });
 
   /** What a drop at this point of the window would do. */
   const targetAt = (clientX: number, clientY: number, tab: string): Target | null => {
@@ -265,7 +325,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
     }
     const under = await api.windowUnderCursor();
     // The only tab of a detached window already has a window of its own.
-    if (under || !detached || latest.current.tabs.length > 1) await send(tab, under, true);
+    if (under || !detached || latest.current.tabs.length > 1) await send(tab, under, "cursor");
   };
 
   const press = (event: React.PointerEvent<HTMLElement>, tab: Tab) => {
@@ -336,8 +396,9 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   const place = new Map(measured.panes.map(({ pane, rect }) => [pane.id, rect]));
 
   return (
-    <div className="workspace" ref={element}>
-      {state.tabs.length > 0 &&
+    <div className="workspace" ref={element} data-full={!!full} style={middle}>
+      {full && <FullBar name={full.node.name} onLeave={() => leaveFull(full)} />}
+      {state.tabs.length > 0 && !full &&
         measured.panes.map(({ pane, rect }) => {
           const front = state.tabs.find((t) => t.id === pane.active);
           return (
@@ -366,6 +427,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                     const at = e.currentTarget.getBoundingClientRect();
                     // The menu key gives no useful position.
                     setMenu({ tab: id, x: e.clientX || at.x, y: e.clientY || at.bottom });
+                    if (tab.node.kind === "rdp") api.displays().then((all) => setDisplays(all.length));
                   }}
                 >
                   <button role="tab" aria-selected={active} onPointerDown={(e) => press(e, tab)} onClick={() => select(id)} onAuxClick={(e) => e.button === 1 && remove(id)}>
@@ -378,7 +440,7 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                 </div>
               );
             })}
-            {front && (broadcasting > 0 || hasTerminal(front.node.kind)) && (
+            {front && (broadcasting > 0 || hasTerminal(front.node.kind) || api.isDesktop(front.node.kind)) && (
               <div className="tools">
                 {(broadcasting > 0 || terminals.length > 1) && (
                   <button className="show-broadcast" data-on={broadcasting > 0} title={broadcasting ? "Go back to typing in one session" : "Type in several sessions at once"} onClick={() => (broadcasting ? setBroadcast(() => false) : setChoosing(true))}>
@@ -425,6 +487,11 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
                     }}
                   >
                     Break
+                  </button>
+                )}
+                {api.isDesktop(front.node.kind) && (
+                  <button className="show-full" disabled={front.state !== "connected"} title="Fill this display (Ctrl+Alt+Break)" onClick={() => showFull(front.id, false)}>
+                    Full screen
                   </button>
                 )}
                 {front.node.kind === "ssh" && (
@@ -479,7 +546,10 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
             onFiles={(files) => setFiles(tab.id, () => files)}
             onFocus={() => change((old) => ({ ...old, focused: layouts.paneOf(old.layout, tab.id)?.id ?? old.focused }))}
             onHandle={(handle) => (handle ? handles.current.set(tab.id, handle) : handles.current.delete(tab.id))}
-            onState={(next) => change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, state: next, broadcast: t.broadcast && next === "connected" } : t)) }))}
+            onState={(next) => {
+              change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, state: next, broadcast: t.broadcast && next === "connected" } : t)) }));
+              onState(tab.id, next);
+            }}
           />
         );
       })}
@@ -517,6 +587,16 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
           {menuNode?.kind === "ssh" && (
             <button role="menuitem" onClick={() => toggleFiles(menu.tab)}>
               {state.tabs.find((t) => t.id === menu.tab)?.files?.open ? "Hide files" : "Show files"}
+            </button>
+          )}
+          {menuTab && api.isDesktop(menuTab.node.kind) && (
+            <button role="menuitem" disabled={menuTab.state !== "connected"} onClick={() => showFull(menuTab.id, false)}>
+              Full screen
+            </button>
+          )}
+          {menuTab?.node.kind === "rdp" && displays > 1 && (
+            <button role="menuitem" disabled={menuTab.state !== "connected"} onClick={() => showFull(menuTab.id, true)}>
+              Full screen on all displays
             </button>
           )}
           {menuNode && hasTerminal(menuNode.kind) && (

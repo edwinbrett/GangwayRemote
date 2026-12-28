@@ -8,8 +8,9 @@ import { jumpOf } from "./jump";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { looksLikeAddress, parseAddress, shortAddress, type QuickKind } from "./quick";
+import { FoldersDialog } from "./FoldersDialog";
 import { fieldLabel, fieldValue, homeOf, rebase } from "./shared";
-import { ClashDialog, OpenSharedDialog, ShareDialog, SharedSettingsDialog, UnlockDialog } from "./SharedDialogs";
+import { ClashDialog, OpenSharedDialog, PersonalDialog, ShareDialog, SharedSettingsDialog, UnlockDialog } from "./SharedDialogs";
 import { hasTerminal, tasksFor } from "./tasks";
 import { TasksDialog } from "./TasksDialog";
 import { Workspace, type WorkspaceHandle } from "./Workspace";
@@ -38,7 +39,8 @@ export function App() {
   const [filter, setFilter] = useState("");
   /** `seen` is what someone else made of it meanwhile, once the user has been told. */
   const [editing, setEditing] = useState<{ node: api.Node; isNew: boolean; seen?: api.Node } | null>(null);
-  const [sharing, setSharing] = useState<{ kind: "share"; folder: api.Node; isNew: boolean } | { kind: "open" | "clashes" } | { kind: "unlock" | "settings"; id: string } | null>(null);
+  const [sharing, setSharing] = useState<{ kind: "share"; folder: api.Node; isNew: boolean } | { kind: "open" | "clashes" } | { kind: "unlock" | "settings" | "personal"; id: string } | null>(null);
+  const [lending, setLending] = useState<api.Node | null>(null);
   const [deleting, setDeleting] = useState<api.Node | null>(null);
   const [importing, setImporting] = useState<ReadFile[] | null>(null);
   /** For a row of the list, or for the button that opened it. */
@@ -399,6 +401,16 @@ export function App() {
               </button>
             </>
           )}
+          {menu.node && menu.node.kind !== "telnet" && menu.node.kind !== "serial" && homeOf(nodes, shared, menu.node.id) && !fileOf(menu.node.id)?.locked && (
+            <button role="menuitem" onClick={() => setSharing({ kind: "personal", id: menu.node!.id })}>
+              My sign-in
+            </button>
+          )}
+          {menu.node?.kind === "rdp" && (
+            <button role="menuitem" onClick={() => setLending(menu.node!)}>
+              Local folders
+            </button>
+          )}
           {menu.node && !fileOf(menu.node.id) && (
             <>
               {menu.node.kind === "folder" && !homeOf(nodes, shared, menu.node.id) && (
@@ -440,6 +452,7 @@ export function App() {
           ))}
         </Menu>
       )}
+      {lending && <FoldersDialog node={lending} onClose={() => setLending(null)} />}
       {managing && (
         <TasksDialog
           tasks={tasks}
@@ -456,6 +469,7 @@ export function App() {
           node={editing.node}
           nodes={nodes}
           shared={shared}
+          personal={!!library?.personal[editing.node.id]}
           folderPath={folderPath}
           isNew={editing.isNew}
           onClose={() => setEditing(null)}
@@ -470,6 +484,9 @@ export function App() {
       {sharing?.kind === "open" && <OpenSharedDialog onClose={() => setSharing(null)} onDone={shareDone} />}
       {sharing?.kind === "clashes" && <ClashDialog files={files} nodes={nodes} onChange={update} onClose={closeSharing} />}
       {sharing?.kind === "unlock" && fileOf(sharing.id) && <UnlockDialog file={fileOf(sharing.id)!} onClose={() => setSharing(null)} onDone={shareDone} />}
+      {sharing?.kind === "personal" && nodes.some((n) => n.id === sharing.id) && (
+        <PersonalDialog node={nodes.find((n) => n.id === sharing.id)!} own={library?.personal[sharing.id]} isRoot={shared.has(sharing.id)} onClose={() => setSharing(null)} onDone={(next) => (update(next), setSharing(null))} />
+      )}
       {sharing?.kind === "settings" && fileOf(sharing.id) && <SharedSettingsDialog file={fileOf(sharing.id)!} onClose={() => setSharing(null)} onChange={update} />}
       {importing && (
         <ImportDialog

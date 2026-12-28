@@ -87,6 +87,7 @@ impl Tree {
             version: DOCUMENT_VERSION,
             nodes: read(&self.nodes)?,
             tasks: read(&self.tasks)?,
+            ..Default::default()
         })
     }
 

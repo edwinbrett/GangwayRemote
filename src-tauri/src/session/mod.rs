@@ -2,13 +2,17 @@
 
 pub mod clipboard;
 mod clipboard_files;
+pub mod drive;
 pub mod files;
+pub mod gateway;
 pub mod manage;
+mod monitors;
 pub mod picture;
 pub mod rdp;
 pub mod retry;
 pub mod route;
 pub mod serial;
+pub mod sound;
 pub mod ssh;
 pub mod telnet;
 pub mod telnet_proto;
@@ -30,6 +34,8 @@ use tokio::{
     net::TcpStream,
     sync::{mpsc::UnboundedSender, oneshot, Notify},
 };
+
+use crate::displays::{around, Display};
 
 /// Stop reading from the server while the UI is this many bytes behind.
 pub const MAX_UNACKED: usize = 1024 * 1024;
@@ -67,12 +73,28 @@ pub enum DesktopInput {
 }
 
 /// Columns and rows for terminals, pixels for RDP.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
     pub width: u16,
     pub height: u16,
     /// The display's scaling, in percent. Only for RDP.
     pub scale: u16,
+    /// The displays it covers, if it is in full screen on several. Only for RDP.
+    pub displays: Vec<Display>,
+}
+
+impl Screen {
+    /// A desktop over all of the displays. `None` if there is only one.
+    pub fn over(displays: Vec<Display>) -> Option<Self> {
+        let (_, _, width, height) = around(&displays).filter(|_| displays.len() > 1)?;
+        let main = displays.iter().find(|d| d.primary).unwrap_or(&displays[0]);
+        Some(Self {
+            width: width.try_into().unwrap_or(u16::MAX),
+            height: height.try_into().unwrap_or(u16::MAX),
+            scale: main.scale,
+            displays,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -131,6 +153,14 @@ pub enum Prompt {
         message: String,
         fingerprint: String,
         changed: bool,
+    },
+    /// Answered with `Answer::Confirm`.
+    Confirm {
+        title: String,
+        message: String,
+        /// What the buttons say.
+        yes: String,
+        no: String,
     },
 }
 
@@ -340,6 +370,14 @@ impl SessionIo {
         self.link.lock().unwrap().send(Message::Data(bytes))
     }
 
+    /// Left out while the tab moves to another window, as nobody wants to hear it later.
+    pub fn sound(&self, bytes: Vec<u8>) {
+        let mut link = self.link.lock().unwrap();
+        if link.channels.is_some() {
+            let _ = link.send(Message::Data(bytes));
+        }
+    }
+
     async fn ask(&self, prompt: Prompt) -> Option<Answer> {
         use tauri::Manager;
         let id = uuid::Uuid::new_v4().to_string();
@@ -365,6 +403,16 @@ impl SessionIo {
             Some(Answer::Text(text)) => Some(text),
             _ => None,
         }
+    }
+
+    pub async fn ask_confirm(&self, title: &str, message: String, yes: &str, no: &str) -> bool {
+        let prompt = Prompt::Confirm {
+            title: title.into(),
+            message,
+            yes: yes.into(),
+            no: no.into(),
+        };
+        matches!(self.ask(prompt).await, Some(Answer::Confirm(true)))
     }
 
     pub async fn ask_trust(

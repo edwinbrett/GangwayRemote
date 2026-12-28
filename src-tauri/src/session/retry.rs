@@ -197,14 +197,16 @@ mod tests {
             width: 80,
             height: 24,
             scale: 100,
+            displays: Vec::new(),
         };
         let size = Screen {
             width: 100,
             height: 30,
             scale: 150,
+            displays: Vec::new(),
         };
         tx.send(SessionCommand::Input(b"rm -rf".to_vec())).unwrap();
-        tx.send(SessionCommand::Resize(size)).unwrap();
+        tx.send(SessionCommand::Resize(size.clone())).unwrap();
         tx.send(SessionCommand::Retry).unwrap();
         wait(Duration::from_secs(60), &mut rx, &mut screen).await;
         assert_eq!(screen, size);

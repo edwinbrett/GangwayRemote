@@ -13,7 +13,9 @@ use std::{
 
 use serde::Serialize;
 
-use crate::model::{CredentialConfig, CredentialMode, Flow, Node, NodeKind, Parity, Serial};
+use crate::model::{
+    CredentialConfig, CredentialMode, Flow, Gateway, Node, NodeKind, Parity, Serial, Sound,
+};
 
 /// Far beyond any real document, but keeps a crafted zip from filling the memory.
 const MAX_DOCUMENT: u64 = 256 << 20;
@@ -97,9 +99,12 @@ fn node(kind: NodeKind, name: &str, parent_id: Option<String>) -> Node {
         credential: CredentialConfig::default(),
         notes: String::new(),
         share_clipboard: true,
+        sound: Sound::Here,
+        all_displays: false,
         view_only: false,
         auto_reconnect: true,
         jump: None,
+        gateway: None,
         tunnels: Vec::new(),
         serial: Serial::default(),
     }
@@ -114,7 +119,7 @@ fn prompt(username: &str) -> CredentialConfig {
 }
 
 /// Splits `host:port` and `[v6]:port`. A bare IPv6 address has several colons and no port.
-fn split_port(address: &str) -> (String, Option<u16>) {
+pub fn split_port(address: &str) -> (String, Option<u16>) {
     let address = address.trim();
     if let Some((host, rest)) = address.strip_prefix('[').and_then(|a| a.split_once(']')) {
         let port = rest.strip_prefix(':').and_then(|p| p.parse().ok());
@@ -158,6 +163,25 @@ fn https_port(kind: NodeKind, port: Option<u16>, https: bool) -> Option<u16> {
     }
 }
 
+/// It signs in as at the server, which is what most are set up for.
+fn gateway(host: &str) -> Option<Gateway> {
+    Some(host.trim())
+        .filter(|h| !h.is_empty())
+        .map(|host| Gateway {
+            host: host.into(),
+            ..Default::default()
+        })
+}
+
+/// By the numbers that Windows and Royal TS use.
+fn sound(mode: &str) -> Sound {
+    match mode.trim() {
+        "1" => Sound::There,
+        "2" => Sound::Off,
+        _ => Sound::Here,
+    }
+}
+
 /// Lines are `name:type:value`, and names are case-insensitive.
 fn rdp_settings(text: &str) -> HashMap<String, String> {
     text.lines()
@@ -187,10 +211,12 @@ fn rdp(settings: &HashMap<String, String>) -> Result<Import, String> {
         node.credential.domain = get("domain").into();
     }
     node.share_clipboard = get("redirectclipboard") != "0";
+    node.sound = sound(get("audiomode"));
+    node.all_displays = get("use multimon") == "1";
     let mut notes = Vec::new();
     // 0 and 4 mean that no gateway is used.
     if !get("gatewayhostname").is_empty() && matches!(get("gatewayusagemethod"), "1" | "2" | "3") {
-        notes.push(gateway_note(1));
+        node.gateway = gateway(get("gatewayhostname"));
     }
     if get("remoteapplicationmode") == "1" {
         notes.push("It opens a single app. Here it opens the whole desktop.".into());
@@ -210,7 +236,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 fn gateway_note(n: usize) -> String {
     format!(
-        "{} a gateway, which isn't supported yet. It may only work from the same network.",
+        "{} a secure gateway or tunnel, which wasn't imported. It may only work from the same network, or with a jump host.",
         count(n, "connection uses", "connections use")
     )
 }
@@ -486,11 +512,14 @@ fn royal(text: &str) -> Result<Import, String> {
             new.share_clipboard = !get(object, "RedirectClipboard").eq_ignore_ascii_case("false")
                 && !yes(object, "DisableClipboardTransfer");
             new.view_only = kind == NodeKind::Vnc && yes(object, "ViewOnly");
-            let uses_gateway = ["RDSGatewayName", "SecureGatewayName", "GatewayHostName"]
-                .iter()
-                .any(|key| !get(object, key).is_empty())
-                || yes(object, "SSHTunnelEnabled");
-            gateways += usize::from(uses_gateway);
+            new.sound = sound(get(object, "AudioRedirectionMode"));
+            if kind == NodeKind::Rdp {
+                new.gateway = gateway(get(object, "RDSGatewayName"))
+                    .or_else(|| gateway(get(object, "GatewayHostName")));
+            }
+            let goes_around =
+                !get(object, "SecureGatewayName").is_empty() || yes(object, "SSHTunnelEnabled");
+            gateways += usize::from(goes_around);
             nodes.push(new);
         }
     }
@@ -815,7 +844,7 @@ mod tests {
 
     #[test]
     fn reads_rdp_files() {
-        let text = "screen mode id:i:2\r\nFull Address:s:srv.example.test:3390\r\nusername:s:CORP\\me\r\nredirectclipboard:i:0\r\npassword 51:b:01000000D08C\r\ngatewayhostname:s:gw.example.test\r\ngatewayusagemethod:i:1\r\n";
+        let text = "screen mode id:i:2\r\nFull Address:s:srv.example.test:3390\r\nusername:s:CORP\\me\r\nredirectclipboard:i:0\r\npassword 51:b:01000000D08C\r\ngatewayhostname:s:gw.example.test\r\ngatewayusagemethod:i:1\r\nuse multimon:i:1\r\n";
         // mstsc saves UTF-16 with a byte order mark.
         let utf16: Vec<u8> = [0xff, 0xfe]
             .into_iter()
@@ -829,8 +858,9 @@ mod tests {
                 ("srv.example.test", Some(3390))
             );
             assert_eq!(node.credential, prompt("CORP\\me"));
-            assert!(!node.share_clipboard);
-            assert_eq!(import.notes.len(), 2);
+            assert!(!node.share_clipboard && node.all_displays);
+            assert_eq!(node.gateway, gateway("gw.example.test"));
+            assert_eq!(import.notes.len(), 1);
             assert!(!serde_json::to_string(&import).unwrap().contains("D08C"));
         }
         let plain = read(b"full address:s:[2001:db8::1]\nserver port:i:3389").unwrap();

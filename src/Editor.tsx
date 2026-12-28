@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import * as api from "./api";
-import { folderJump } from "./jump";
+import { folderGateway, folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
 import { shortAddress, webAddress } from "./quick";
 import { homeOf } from "./shared";
@@ -13,6 +13,119 @@ const MANAGERS: Record<api.Manager, { name: string; scheme: string; example: str
 };
 const isManager = (value: string): value is api.Manager => value in MANAGERS;
 
+type KeySource = "none" | "file" | api.Manager;
+export const keySourceOf = (c: api.Credential): KeySource => (c.sshAgent ? c.agentApp : c.privateKey ? "file" : "none");
+/** Leaves out what belongs to a choice of key that wasn't made. */
+export const withKey = (credential: api.Credential, keySource: KeySource): api.Credential => {
+  const agent = isManager(keySource);
+  return {
+    ...credential,
+    sshAgent: agent,
+    agentApp: agent ? keySource : "onepassword",
+    ...(!agent && { agentKey: "", agentKeyName: "" }),
+    ...(keySource !== "file" && { privateKey: "" }),
+  };
+};
+
+export function CredentialFields({ label = "Credentials", kind, credential, inherit, keySource, onChange, onKeySource }: {
+  label?: string;
+  kind: api.Kind;
+  credential: api.Credential;
+  /** What it is called to set nothing here. */
+  inherit: string;
+  keySource: KeySource;
+  onChange: (change: Partial<api.Credential>) => void;
+  onKeySource: (source: KeySource) => void;
+}) {
+  const [picking, setPicking] = useState(false);
+  const isFolder = kind === "folder";
+  const isWeb = kind === "web";
+  const isManaged = api.isManaged(kind);
+  const showKey = kind === "ssh" || isFolder;
+  const showDomain = kind === "rdp" || isManaged || isFolder;
+  const manager = isManager(credential.mode) ? MANAGERS[credential.mode] : null;
+  /** References to another password manager would be left behind unseen. */
+  const setMode = (mode: api.CredentialMode) => {
+    const others = isManager(mode) ? Object.entries(MANAGERS).filter(([id]) => id !== mode).map(([, m]) => m.scheme) : [];
+    const keep = (value: string) => (others.some((scheme) => value.startsWith(scheme)) ? "" : value);
+    onChange({ mode, username: keep(credential.username), passwordRef: keep(credential.passwordRef), privateKey: keep(credential.privateKey) });
+    setPicking(false);
+  };
+  const pick = (change: Partial<api.Credential>) => {
+    onChange(change);
+    // An item with only a password leaves the choice of key alone.
+    if (change.privateKey) onKeySource("file");
+    setPicking(false);
+  };
+  return (
+    <>
+      <label>
+        {label}
+        <select value={credential.mode} onChange={(e) => setMode(e.target.value as api.CredentialMode)}>
+          <option value="inherit">{inherit}</option>
+          <option value="onepassword">1Password</option>
+          <option value="bitwarden">Bitwarden</option>
+          <option value="prompt">{isWeb ? "Type them in the page" : "Ask when connecting"}</option>
+        </select>
+      </label>
+      {manager && (
+        <button type="button" onClick={() => setPicking((p) => !p)}>
+          {picking ? `Close ${manager.name} list` : `Choose from ${manager.name}…`}
+        </button>
+      )}
+      {credential.mode === "onepassword" && picking && <OnePasswordPicker onPick={pick} />}
+      {credential.mode === "bitwarden" && picking && <BitwardenPicker onPick={pick} />}
+      {isWeb && manager && <p className="muted">Fill sign-in, above the page, puts them into its form.</p>}
+      {credential.mode !== "inherit" && !(isWeb && !manager) && (
+        <>
+          <div className="row">
+            <label className="grow">
+              {kind === "vnc" ? "User name, if it has any" : isManaged ? "User name, or empty for your own" : "User name"}
+              <input autoComplete="off" spellCheck={false} value={credential.username} onChange={(e) => onChange({ username: e.target.value })} />
+            </label>
+            {showDomain && (
+              <label className="grow">
+                {isFolder ? "Domain (Windows)" : "Domain"}
+                <input spellCheck={false} value={credential.domain} onChange={(e) => onChange({ domain: e.target.value })} />
+              </label>
+            )}
+          </div>
+          {manager && (
+            <label>
+              Password reference
+              <input spellCheck={false} pattern={`${manager.scheme}.+`} title={`A ${manager.name} reference that starts with ${manager.scheme}`} placeholder={manager.example} value={credential.passwordRef} onChange={(e) => onChange({ passwordRef: e.target.value })} />
+            </label>
+          )}
+          {showKey && (
+            <label>
+              SSH key
+              <select
+                value={keySource}
+                onChange={(e) => {
+                  onKeySource(e.target.value as typeof keySource);
+                  onChange({ agentKey: "", agentKeyName: "" });
+                }}
+              >
+                <option value="none">None</option>
+                <option value="onepassword">1Password SSH agent</option>
+                <option value="bitwarden">Bitwarden SSH agent</option>
+                <option value="file">Private key file or reference</option>
+              </select>
+            </label>
+          )}
+          {showKey && isManager(keySource) && <AgentKeyChoice key={keySource} app={keySource} credential={credential} onChange={onChange} />}
+          {showKey && keySource === "file" && (
+            <label>
+              Private key
+              <input required spellCheck={false} placeholder={`File path or ${manager?.scheme ?? "op://"} reference`} value={credential.privateKey} onChange={(e) => onChange({ privateKey: e.target.value })} />
+            </label>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 /** Every folder except the node itself and anything inside it. */
 function folderChoices(nodes: api.Node[], self: string) {
   const inside = (id: string | null): boolean => {
@@ -22,11 +135,13 @@ function folderChoices(nodes: api.Node[], self: string) {
   return nodes.filter((n) => n.kind === "folder" && !inside(n.id));
 }
 
-export function Editor({ node, nodes, shared, folderPath, isNew, onSave, onClose }: {
+export function Editor({ node, nodes, shared, personal, folderPath, isNew, onSave, onClose }: {
   node: api.Node;
   nodes: api.Node[];
   /** Ids of the folders that are shared with others. */
   shared: Set<string>;
+  /** Whether this computer signs in to it in its own way. */
+  personal: boolean;
   /** A node's name, with the folders it is in. */
   folderPath: (node: api.Node) => string;
   isNew: boolean;
@@ -34,55 +149,33 @@ export function Editor({ node, nodes, shared, folderPath, isNew, onSave, onClose
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(node);
-  const [keySource, setKeySource] = useState<"none" | "file" | api.Manager>(node.credential.sshAgent ? node.credential.agentApp : node.credential.privateKey ? "file" : "none");
-  const [picking, setPicking] = useState(false);
+  const [keySource, setKeySource] = useState(() => keySourceOf(node.credential));
+  const [gatewayOn, setGatewayOn] = useState(!!node.gateway?.host);
   const [error, setError] = useState<string | null>(null);
   const set = (change: Partial<api.Node>) => setDraft((d) => ({ ...d, ...change }));
   const setCredential = (change: Partial<api.Credential>) =>
     setDraft((d) => ({ ...d, credential: { ...d.credential, ...change } }));
   const { credential } = draft;
-  const manager = isManager(credential.mode) ? MANAGERS[credential.mode] : null;
-  /** References to another password manager would be left behind unseen. */
-  const setMode = (mode: api.CredentialMode) => {
-    const others = isManager(mode) ? Object.entries(MANAGERS).filter(([id]) => id !== mode).map(([, m]) => m.scheme) : [];
-    const keep = (value: string) => (others.some((scheme) => value.startsWith(scheme)) ? "" : value);
-    setCredential({ mode, username: keep(credential.username), passwordRef: keep(credential.passwordRef), privateKey: keep(credential.privateKey) });
-    setPicking(false);
-  };
   const isFolder = draft.kind === "folder";
   const isSerial = draft.kind === "serial";
   const isWeb = draft.kind === "web";
   const isManaged = api.isManaged(draft.kind);
-  const showKey = draft.kind === "ssh" || isFolder;
   const inherited = folderJump(nodes, draft);
+  const { gateway } = draft;
   const home = shared.has(draft.id) ? draft.id : homeOf(nodes, shared, draft.parentId);
   const servers = nodes
     // Others can't use a jump host that isn't in the same shared folder.
     .filter((n) => n.kind === "ssh" && n.id !== draft.id && homeOf(nodes, shared, n.id) === home)
     .map((n) => ({ id: n.id, path: folderPath(n) }))
     .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
-  const showDomain = draft.kind === "rdp" || isManaged || isFolder;
-
-  const pick = (change: Partial<api.Credential>) => {
-    setCredential(change);
-    // An item with only a password leaves the choice of key alone.
-    if (change.privateKey) setKeySource("file");
-    setPicking(false);
-  };
 
   const save = async () => {
-    const agent = isManager(keySource);
-    const credential = {
-      ...draft.credential,
-      sshAgent: agent,
-      agentApp: agent ? keySource : "onepassword",
-      ...(!agent && { agentKey: "", agentKeyName: "" }),
-      ...(keySource !== "file" && { privateKey: "" }),
-    };
+    const credential = withKey(draft.credential, keySource);
+    const gateway = draft.gateway && { ...draft.gateway, host: draft.gateway.host.trim() };
     try {
       const tunnels = draft.tunnels.map((t) => ({ ...t, host: t.host.trim() }));
       const host = isWeb ? webAddress(draft.host) : draft.host.trim();
-      await onSave({ ...draft, tunnels, credential, name: draft.name.trim() || (isWeb ? shortAddress(host) : host), host });
+      await onSave({ ...draft, tunnels, credential, gateway, name: draft.name.trim() || (isWeb ? shortAddress(host) : host), host });
     } catch (e) {
       setError(String(e));
     }
@@ -155,77 +248,58 @@ export function Editor({ node, nodes, shared, folderPath, isNew, onSave, onClose
       </label>}
 
       {draft.kind !== "telnet" && !isSerial && (
-        <>
-          <label>
-            Credentials
-            <select value={credential.mode} onChange={(e) => setMode(e.target.value as api.CredentialMode)}>
-              <option value="inherit">Use the folder's credentials</option>
-              <option value="onepassword">1Password</option>
-              <option value="bitwarden">Bitwarden</option>
-              <option value="prompt">{isWeb ? "Type them in the page" : "Ask when connecting"}</option>
-            </select>
-          </label>
-          {manager && (
-            <button type="button" onClick={() => setPicking((p) => !p)}>
-              {picking ? `Close ${manager.name} list` : `Choose from ${manager.name}…`}
-            </button>
-          )}
-          {credential.mode === "onepassword" && picking && <OnePasswordPicker onPick={pick} />}
-          {credential.mode === "bitwarden" && picking && <BitwardenPicker onPick={pick} />}
-          {isWeb && manager && <p className="muted">Fill sign-in, above the page, puts them into its form.</p>}
-          {credential.mode !== "inherit" && !(isWeb && !manager) && (
-            <>
-              <div className="row">
-                <label className="grow">
-                  {draft.kind === "vnc" ? "User name, if it has any" : isManaged ? "User name, or empty for your own" : "User name"}
-                  <input autoComplete="off" spellCheck={false} value={credential.username} onChange={(e) => setCredential({ username: e.target.value })} />
-                </label>
-                {showDomain && (
-                  <label className="grow">
-                    {isFolder ? "Domain (Windows)" : "Domain"}
-                    <input spellCheck={false} value={credential.domain} onChange={(e) => setCredential({ domain: e.target.value })} />
-                  </label>
-                )}
-              </div>
-              {manager && (
-                <label>
-                  Password reference
-                  <input spellCheck={false} pattern={`${manager.scheme}.+`} title={`A ${manager.name} reference that starts with ${manager.scheme}`} placeholder={manager.example} value={credential.passwordRef} onChange={(e) => setCredential({ passwordRef: e.target.value })} />
-                </label>
-              )}
-              {showKey && (
-                <label>
-                  SSH key
-                  <select
-                    value={keySource}
-                    onChange={(e) => {
-                      setKeySource(e.target.value as typeof keySource);
-                      setCredential({ agentKey: "", agentKeyName: "" });
-                    }}
-                  >
-                    <option value="none">None</option>
-                    <option value="onepassword">1Password SSH agent</option>
-                    <option value="bitwarden">Bitwarden SSH agent</option>
-                    <option value="file">Private key file or reference</option>
-                  </select>
-                </label>
-              )}
-              {showKey && isManager(keySource) && <AgentKeyChoice key={keySource} app={keySource} credential={credential} onChange={setCredential} />}
-              {showKey && keySource === "file" && (
-                <label>
-                  Private key
-                  <input required spellCheck={false} placeholder={`File path or ${manager?.scheme ?? "op://"} reference`} value={credential.privateKey} onChange={(e) => setCredential({ privateKey: e.target.value })} />
-                </label>
-              )}
-            </>
-          )}
-        </>
+        <CredentialFields kind={draft.kind} credential={credential} inherit="Use the folder's credentials" keySource={keySource} onChange={setCredential} onKeySource={setKeySource} />
       )}
+      {personal && <p className="muted">On this computer, your own sign-in is used instead.</p>}
       {isManaged && <p className="muted">Uses Windows Remote Management, which has to be on at the other computer. Port 5986 is the one over HTTPS.</p>}
       {api.isDesktop(draft.kind) && (
         <label className="check">
           <input type="checkbox" checked={draft.shareClipboard} onChange={(e) => set({ shareClipboard: e.target.checked })} />
           Share the clipboard with this computer
+        </label>
+      )}
+      {(draft.kind === "rdp" || isFolder) && (
+        <>
+          <label>
+            RD Gateway
+            <select
+              value={gateway === null ? (draft.parentId ? "inherit" : "none") : gatewayOn ? "own" : "none"}
+              onChange={(e) => {
+                const choice = e.target.value;
+                setGatewayOn(choice === "own");
+                set({ gateway: choice === "inherit" ? null : { host: "", credential: api.NO_CREDENTIAL } });
+              }}
+            >
+              {draft.parentId && <option value="inherit">Same as the folder ({folderGateway(nodes, draft.parentId) ?? "none"})</option>}
+              <option value="none">None</option>
+              <option value="own">Connect through a gateway</option>
+            </select>
+          </label>
+          {gateway && gatewayOn && (
+            <>
+              <label>
+                Gateway address
+                <input required spellCheck={false} placeholder="gateway.example.com" value={gateway.host} onChange={(e) => set({ gateway: { ...gateway, host: e.target.value } })} />
+              </label>
+              <CredentialFields label="Gateway credentials" kind="rdp" credential={gateway.credential} inherit="The same as for the server" keySource="none" onChange={(change) => setDraft((d) => (d.gateway ? { ...d, gateway: { ...d.gateway, credential: { ...d.gateway.credential, ...change } } } : d))} onKeySource={() => {}} />
+            </>
+          )}
+        </>
+      )}
+      {draft.kind === "rdp" && (
+        <label>
+          Sound
+          <select value={draft.sound} onChange={(e) => set({ sound: e.target.value as api.Node["sound"] })}>
+            <option value="here">Play on this computer</option>
+            <option value="there">Play on the remote computer</option>
+            <option value="off">Don't play</option>
+          </select>
+        </label>
+      )}
+      {draft.kind === "rdp" && (
+        <label className="check">
+          <input type="checkbox" checked={draft.allDisplays} onChange={(e) => set({ allDisplays: e.target.checked })} />
+          Open in full screen on all displays
         </label>
       )}
       {draft.kind === "vnc" && (

@@ -1,5 +1,5 @@
 // Drives the real Gangway Remote window over the WebView2 debug port.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import path from "node:path";
@@ -35,7 +35,11 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   node("slow", "RDP over a slower network", "rdp", 3490, cred("inherit"), "lab"),
   node("old", "Older RDP", "rdp", 3391, cred("inherit"), "lab"),
   node("dropssh", "Unsteady SSH", "ssh", 2322, cred("inherit"), "lab"),
+  { ...node("gwrdp", "Behind a gateway", "rdp", 3390, cred("prompt", "user")), host: "inside.test", gateway: { host: "127.0.0.1:4443", credential: cred("prompt", "gwuser") } },
+  { ...node("gwsame", "Same sign-in at the gateway", "rdp", 3391, cred("prompt", "user")), host: "inside.test", gateway: { host: "127.0.0.1:4443", credential: cred("inherit") } },
+  { ...node("gwdenied", "Not allowed", "rdp", 3390, cred("prompt", "user")), host: "denied.test", gateway: { host: "127.0.0.1:4443", credential: cred("inherit") } },
   node("droprdp", "Unsteady RDP", "rdp", 3392, cred("inherit"), "lab"),
+  { ...node("everywhere", "On all displays", "rdp", 3393, cred("inherit"), "lab"), allDisplays: true },
   { id: "keys", parentId: null, name: "Keys", kind: "folder", credential: { ...cred("prompt", "agent"), sshAgent: true } },
   node("anykey", "Any key", "ssh", 2222, cred("inherit"), "keys"),
   node("rsakey", "RSA key", "ssh", 2222, { ...cred("prompt", "rsa"), sshAgent: true }),
@@ -76,7 +80,7 @@ const until = async (what, fn, ms = 10000) => {
 };
 
 // The browser slows down windows that happen to be covered, which would make timing depend on what else is on screen.
-const start = (dataDir, more = {}) => spawn(app, { env: { ...process.env, USERNAME: "anna", USER: "anna", PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_POWERSHELL_SETUP: path.join(import.meta.dirname, "manage.ps1"), GANGWAY_POWERSHELL_LOG: path.join(out, "manage.log"), GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0 --disable-features=CalculateNativeWinOcclusion", ...more }, stdio: "ignore" });
+const start = (dataDir, more = {}) => spawn(app, { env: { ...process.env, USERNAME: "anna", USER: "anna", PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, ...(mode !== "real-displays" && { GANGWAY_DISPLAYS: "200,100,1000,700,100;1200,150,800,600,150" }), GANGWAY_DOWNLOADS: places.downloads, GANGWAY_POWERSHELL_SETUP: path.join(import.meta.dirname, "manage.ps1"), GANGWAY_POWERSHELL_LOG: path.join(out, "manage.log"), GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0 --disable-features=CalculateNativeWinOcclusion", ...more }, stdio: "ignore" });
 const child = start(dataDir);
 let ws, next = 0;
 const waiting = new Map();
@@ -661,6 +665,292 @@ try {
     await until("tab to come back", async () => (await tabNames()).join().includes("Older RDP"));
     await until("picture back in the main window", goodPicture);
     check("Detach: closing that window brings the tab back, still connected", signIns() === before);
+  });
+
+  await step("sound", async () => {
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+    let from = log.length;
+    await openDesktop("rdp", !mode);
+    await until("sound", () => log.slice(from).includes("rdp sound ready"));
+    check("Sound: only takes what it can play", log.slice(from).includes("rdp sound formats [8, 16]"), log.slice(from).match(/rdp sound formats .*/)?.[0]);
+    // Notes what is played, and when.
+    await js(`(() => {
+      const start = AudioBufferSourceNode.prototype.start;
+      window.played = [];
+      AudioBufferSourceNode.prototype.start = function (at) {
+        const b = this.buffer;
+        window.played.push({ at, late: at < this.context.currentTime, rate: b.sampleRate, length: b.length, left: b.getChannelData(0)[7] * 32768, right: b.getChannelData(1)[7] * 32768 });
+        return start.call(this, at);
+      };
+    })()`);
+    await js(`document.querySelector(".session:not([hidden]) canvas").focus()`);
+    await press("s", "KeyS", 83);
+    await until("sound to play", async () => (await js("window.played.length")) === 10);
+    const played = await js("window.played");
+    check("Sound: plays what the server plays", played.every((p) => p.rate === 44100 && p.length === 2205 && p.left === 1 && p.right === -2), JSON.stringify(played[0]));
+    const gaps = played.slice(1).map((p, i) => Math.round((p.at - played[i].at - 0.05) * 1000));
+    check("Sound: without gaps", !played.some((p) => p.late) && gaps.every((g) => g === 0), `gaps in ms: ${gaps}`);
+    await until("confirmation", () => log.slice(from).includes("rdp sound confirmed"));
+
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+    await js(`document.getElementById("node-rdp").click()`);
+    const setSound = async (value) => {
+      await js(`[...document.querySelectorAll(".actions button")].find((b) => b.textContent === "Edit").click()`);
+      await until("editor", async () => (await dialog()).includes("Play on this computer"));
+      await js(`(() => { const s = [...document.querySelectorAll("dialog select")].find((s) => s.textContent.includes("Play on this computer")); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(s, ${JSON.stringify(value)}); s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      await button("Save");
+      await until("editor to close", async () => (await dialog()) === "");
+    };
+    await setSound("off");
+    from = log.length;
+    await openDesktop("rdp", true);
+    await sleep(500);
+    check("Sound: none is sent when it is off", !log.slice(from).includes("rdp sound"));
+    await setSound("here");
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+  });
+
+  await step("gateway", async () => {
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+    let from = log.length;
+    const answer = async (label, value) => {
+      await until(label, async () => (await dialog()).includes(label));
+      await text(value);
+      await press("Enter", "Enter", 13);
+    };
+    await openNode("gwrdp");
+    await answer("Password for user", "pass");
+    await answer("Password for gwuser", "gwpass");
+    await until("gateway's certificate", async () => (await dialog()).includes("connected to 127.0.0.1:4443."));
+    check("Gateway: asks about its certificate before signing in", !log.slice(from).includes("gateway sign-in"));
+    await shot("45-gateway-trust");
+    await button("Trust and connect");
+    await until("server's certificate", async () => (await dialog()).includes("connected to inside.test:3390 through 127.0.0.1:4443."));
+    check("Gateway: signs in with its own account", log.slice(from).includes("gateway sign-in ok=true") && log.slice(from).includes("gateway channel inside.test:3390"));
+    await button("Trust and connect");
+    await until("picture", goodPicture);
+    const b = await desktopBox();
+    from = log.length;
+    await click(b.x + b.w * 0.7, b.y + b.h * 0.8);
+    await until("click marker", async () => near(await pixel(0.69, 0.8), "0,0,0"));
+    check("Gateway: the desktop works through it", true);
+    await js(`document.querySelector('.tab[data-active="true"] .close').click()`);
+    await until("the tunnel to close", () => log.slice(from).includes("gateway channel closed"));
+
+    from = log.length;
+    await openNode("gwsame");
+    await answer("Password for user", "pass");
+    await until("server's certificate", async () => (await dialog()).includes("connected to inside.test:3391 through"));
+    await button("Trust and connect");
+    await until("picture", goodPicture);
+    check("Gateway: can use the server's sign-in", log.slice(from).includes("gateway sign-in ok=true"));
+
+    await openNode("gwdenied");
+    await answer("Password for user", "pass");
+    await until("refusal", async () => (await notice()).includes("The gateway doesn't allow you to connect to denied.test."));
+    await openNode("gwrdp");
+    await answer("Password for user", "pass");
+    await answer("Password for gwuser", "wrong");
+    await until("refusal", async () => (await notice()).includes("didn't accept the sign-in"));
+    check("Gateway: says why it can't connect", true);
+
+    await js(`document.getElementById("node-gwrdp").click()`);
+    await js(`[...document.querySelectorAll(".actions button")].find((b) => b.textContent === "Edit").click()`);
+    await until("editor", async () => (await dialog()).includes("Gateway credentials"));
+    check("Gateway: shows in the editor", await js(`[...document.querySelectorAll("dialog input")].some((i) => i.value === "127.0.0.1:4443")`));
+    await shot("46-gateway-editor");
+    await button("Cancel");
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+  });
+
+  await step("folders", async () => {
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+    const root = path.join(out, "lend");
+    const [own, look] = [path.join(root, "Transfer"), path.join(root, "Look only")];
+    for (const dir of [own, look]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "hello.txt"), "hello from here");
+    }
+    writeFileSync(path.join(own, "old.txt"), "old");
+    writeFileSync(path.join(root, "secret.txt"), "secret");
+    const field = (n, value) => js(`(() => { const i = document.querySelectorAll('dialog input:not([type="checkbox"])')[${n}]; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${JSON.stringify(value)}); i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    const openFolders = async () => {
+      await js(`document.getElementById("node-rdp").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 60, clientY: 200 }))`);
+      await until("menu", () => js(`[...document.querySelectorAll('[role="menuitem"]')].some((b) => b.textContent === "Local folders")`));
+      await js(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent === "Local folders").click()`);
+      await until("dialog", async () => (await dialog()).includes("Add a folder"));
+    };
+    await openFolders();
+    await button("Add a folder");
+    await until("a field", () => js(`document.querySelectorAll('dialog input').length === 2`));
+    await field(0, path.join(root, "nowhere"));
+    await button("Save");
+    await until("the reason", async () => (await dialog()).includes("isn't a folder on this computer"));
+    check("Folders: only takes a folder that is there", true);
+    await field(0, own);
+    await button("Add a folder");
+    await until("a field", () => js(`document.querySelectorAll('dialog input').length === 4`));
+    await field(1, look);
+    await js(`document.querySelectorAll('dialog input[type="checkbox"]')[1].click()`);
+    await shot("47-folders");
+    await button("Save");
+    await until("dialog to close", async () => (await dialog()) === "");
+    check("Folders: aren't saved with the connection", !readFileSync(path.join(dataDir, "connections.json"), "utf8").includes("Transfer"));
+
+    let from = log.length;
+    await openDesktop("rdp", !mode);
+    await until("the drives", () => log.slice(from).includes("rdp drives [\""));
+    await js(`document.querySelector(".session:not([hidden]) canvas").focus()`);
+    await press("d", "KeyD", 68);
+    await until("the server to use them", () => log.slice(from).includes("drives done"), 30000);
+    const got = log.slice(from);
+    const line = (start) => got.split("\n").find((l) => l.startsWith(start))?.slice(start.length).trim() ?? "nothing";
+    // The first list, from before signing in, has none.
+    const drives = got.match(/rdp drives (\[".*)/)?.[1].trim();
+    check("Folders: show as drives", drives === '["Transfer", "Look only"]' && line("drive 1 is") === '"Transfer" free=true', drives);
+    check("Folders: the server sees what is in them", line("drive 1 lists") === '["hello.txt", "old.txt"]' && line("drive 1 reads") === '"hello from here"', line("drive 1 lists"));
+    check("Folders: nothing outside them can be opened", line("drive 1 opens \\..\\secret.txt") === "c0000033" && line("drive 1 opens \\hello.txt:stream") === "c0000033" && line("drive 1 opens \\missing.txt") === "c000000f", got.match(/drive 1 opens.*/g)?.join(" "));
+    check("Folders: large files arrive whole", line("drive 1 large file").startsWith("same=true") && statSync(path.join(own, "renamed.bin")).size === 3000001, line("drive 1 large file"));
+    check("Folders: the server can make, rename and delete", existsSync(path.join(own, "Made here")) && !existsSync(path.join(own, "old.txt")) && !existsSync(path.join(own, "new.bin")));
+    check("Folders: read-only ones stay as they are", line("drive 2 creates") === "c0000022" && line("drive 2 reads") === '"hello from here"' && readdirSync(look).length === 1, line("drive 2 creates"));
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+
+    // As if someone else changed the address in a shared folder, and the other folder is gone.
+    const file = path.join(dataDir, "folders.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    stored.rdp.server = "elsewhere:3389";
+    writeFileSync(file, JSON.stringify(stored));
+    from = log.length;
+    await openNode("rdp");
+    await until("the question", async () => (await dialog()).includes("now goes to 127.0.0.1:3390"));
+    await shot("48-folders-other-server");
+    await button("Don't share");
+    await until("password prompt", async () => (await dialog()).includes("Password for user"));
+    await text("pass");
+    await press("Enter", "Enter", 13);
+    await until("picture", goodPicture);
+    await sleep(500);
+    check("Folders: asks before sharing them with another server", !/rdp drives \["/.test(log.slice(from)));
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+    await openFolders();
+    await button("Remove");
+    await until("one less", () => js(`document.querySelectorAll('dialog input').length === 2`));
+    await button("Remove");
+    await until("none", () => js(`document.querySelectorAll('dialog input').length === 0`));
+    await button("Save");
+    await until("dialog to close", async () => (await dialog()) === "");
+    check("Folders: can be taken back", Object.keys(JSON.parse(readFileSync(file, "utf8"))).length === 0);
+  });
+
+  await step("monitors", async () => {
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+    await openDesktop("rdp", !mode);
+    const desktops = signIns();
+    const small = await desktopBox();
+    const inFull = (w, h) => until(`a desktop of ${w} by ${h}`, async () => {
+      const b = await js(`!!document.querySelector("canvas")?.width`) && (await desktopBox());
+      return b && b.cw === w && b.ch === h && (await goodPicture());
+    });
+    const barShown = () => js(`getComputedStyle(document.querySelector(".full-bar > div")).visibility === "visible"`);
+    const leave = () => js(`[...document.querySelectorAll(".full-bar button")].find((b) => b.textContent === "Leave full screen").click()`);
+    const back = async () => {
+      ws = mainWindow;
+      await until("the tab to come back", async () => (await tabNames()).join() !== "" && (await targets()).length === 1);
+    };
+
+    let from = log.length;
+    await choose("Test RDP", "Full screen on all displays");
+    await until("full screen", () => newWindow());
+    await inFull(1800, 700);
+    check("Displays: the server learns how they are arranged", log.slice(from).includes("rdp monitors [((0, 0), (1000, 700), 100), ((1000, 50), (800, 600), 150)]"), log.slice(from).match(/rdp monitors.*/)?.[0]);
+    const place = await js(`({ x: screenX * devicePixelRatio, y: screenY * devicePixelRatio, w: innerWidth * devicePixelRatio, h: innerHeight * devicePixelRatio, strips: document.querySelectorAll(".tabs").length })`);
+    check("Displays: one window covers them all, with nothing else in it", Math.abs(place.x - 200) < 2 && Math.abs(place.y - 100) < 2 && Math.abs(place.w - 1800) < 2 && Math.abs(place.h - 700) < 2 && !place.strips, JSON.stringify(place));
+    const middle = await js(`(() => { const r = document.querySelector(".full-bar > div").getBoundingClientRect(); return (r.x + r.width / 2) * devicePixelRatio; })()`);
+    check("Displays: the bar is on the main one, not between them", (await barShown()) && Math.abs(middle - 500) < 2, String(middle));
+    await shot("49-all-displays");
+    await until("the bar to hide", async () => !(await barShown()));
+    let b = await desktopBox();
+    await click(b.x + b.w * 0.9, b.y + b.h * 0.8);
+    await until("click marker", async () => near(await pixel(0.895, 0.8), "0,0,0"));
+    check("Displays: the mouse works on the second one", true);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 500 / (await js("devicePixelRatio")), y: 1 });
+    await until("the bar to come back", barShown);
+    await leave();
+    await back();
+    await inFull(small.cw, small.ch);
+    check("Displays: leaving gives the tab back, still connected", signIns() === desktops && (await tabNames()).join() === "Test RDP");
+
+    await js(`document.querySelector(".show-full").click()`);
+    await until("full screen", () => newWindow());
+    await inFull(1000, 700);
+    // Ctrl+Alt+Break.
+    for (const type of ["rawKeyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Cancel", code: "Pause", windowsVirtualKeyCode: 3, modifiers: 3 }).catch(() => {});
+    await back();
+    await inFull(small.cw, small.ch);
+    check("Displays: one can be filled too, and left with the keyboard", signIns() === desktops);
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+
+    await openDesktop("old", !mode);
+    from = log.length;
+    await choose("Older RDP", "Full screen on all displays");
+    await until("full screen", () => newWindow());
+    await inFull(1800, 700);
+    check("Displays: a server that takes only one gets a single large one", log.slice(from).includes("rdp monitors [((0, 0), (1800, 700), 100)]"), log.slice(from).match(/rdp monitors.*/)?.[0]);
+    await leave();
+    await back();
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+
+    const link = await unsteadyLink(3393, 3390);
+    from = log.length;
+    await openNode("everywhere");
+    await until("password prompt", async () => (await dialog()).includes("Password for user"));
+    await text("pass");
+    await press("Enter", "Enter", 13);
+    await until("trust prompt", async () => (await dialog()).includes("Trust this server?"));
+    await button("Trust and connect");
+    await until("full screen", () => newWindow());
+    await inFull(1800, 700);
+    check("Displays: a connection can open on all of them", log.slice(from).includes("rdp initial DesktopSize { width: 1800, height: 700 }") && !log.slice(from).includes("rdp resize"), log.slice(from).match(/rdp initial.*/)?.[0]);
+    await link.down();
+    await until("notice", async () => (await notice()).includes("Reconnecting"));
+    const at = await js(`(() => { const r = document.querySelector(".notice").getBoundingClientRect(); return [r.x + r.width / 2, r.bottom].map((n) => Math.round(n * devicePixelRatio)); })()`);
+    check("Displays: messages are on the main one", Math.abs(at[0] - 500) < 3 && at[1] < 700, at.join());
+    await shot("50-displays-dropped");
+    await js(`[...document.querySelectorAll(".notice button")].find((b) => b.textContent === "Stop").click()`);
+    await back();
+    await until("the end", async () => (await notice()).includes("Reconnect"));
+    check("Displays: a session that ends leaves full screen", true);
+    await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
+  });
+
+  // Only when asked for: it covers everything on the displays of this computer for a moment.
+  if (mode === "real-displays") await step("real-displays", async () => {
+    await openDesktop("rdp");
+    const all = await js(`window.__TAURI_INTERNALS__.invoke("displays")`);
+    console.log(JSON.stringify(all));
+    const [x, y] = ["x", "y"].map((k) => Math.min(...all.map((d) => d[k])));
+    const [w, h] = [Math.max(...all.map((d) => d.x + d.width)) - x, Math.max(...all.map((d) => d.y + d.height)) - y];
+    await choose("Test RDP", all.length > 1 ? "Full screen on all displays" : "Full screen");
+    await until("full screen", () => newWindow());
+    const ready = () => js(`(() => { const c = document.querySelector("canvas"); return !!c && c.width === ${w} && c.height === ${h}; })()`);
+    // A point on each display, and which colour that part of the desktop has.
+    const points = all.map((d) => [(d.x - x + d.width * 0.9) / w, (d.y - y + d.height * 0.9) / h]);
+    const drawn = async () => {
+      for (const [fx, fy] of points) if (!near(await pixel(fx, fy), COLOURS[(fx >= 0.5) + 2 * (fy >= 0.5)])) return false;
+      return true;
+    };
+    const began = Date.now();
+    const good = await until("the whole desktop", async () => (await ready()) && (await drawn()), 20000).catch(() => false);
+    const took = Date.now() - began;
+    await sleep(700);
+    const found = await new Promise((done) => spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(import.meta.dirname, "window-place.ps1"), child.pid, "Test RDP"]).stdout.on("data", (d) => done(String(d).trim())));
+    const b = await desktopBox();
+    await js(`[...document.querySelectorAll(".full-bar button")].find((b) => b.textContent === "Leave full screen").click()`);
+    check("Real displays: the window covers them", found.startsWith(`${x},${y},${w},${h} `), found);
+    check("Real displays: nothing of the taskbar is above it", found.endsWith("above: 0"), found);
+    check("Real displays: the desktop fills it, with a picture on each", good && b.cw === w && b.ch === h, `${b.cw} by ${b.ch}, ${took} ms`);
+    console.log(log.match(/rdp monitors.*/g)?.join("\n"));
+    ws = mainWindow;
   });
 
   await step("clipboard-end", async () => {
