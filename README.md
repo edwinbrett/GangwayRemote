@@ -5,25 +5,13 @@
 
 A desktop app for RDP, VNC, SSH, Telnet and serial sessions, web pages and managing Windows computers, with credentials from 1Password or Bitwarden. Built with Rust, Tauri 2, IronRDP and russh.
 
-## Run it
+## Install
 
-Needs Rust, Node.js and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
+On Windows, download `Gangway Remote_<version>_x64-setup.exe` from [Releases](https://github.com/edwinbrett/GangwayRemote/releases) and run it. It installs for your own Windows account, without administrator rights, and a newer setup file upgrades the app in place. If Microsoft's WebView2 is missing, setup downloads it; Windows 11 comes with it. The setup file isn't signed, so SmartScreen may warn about it.
 
-```
-npm install
-npm run tauri dev      # development, with live reload
-npm run tauri build    # setup file in src-tauri/target/release/bundle/nsis
-```
+Uninstall it in Windows **Settings > Apps**. Your connections stay on the PC unless you tick the box to delete the app's data.
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs e2e/speaker.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts, VNC keys and sound.
-
-End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw`, the SSH agent and other Windows computers. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
-
-```
-node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
-```
-
-Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one. `real-displays` checks full screen on the displays that this computer has, and covers everything on them for a few seconds; the other steps pretend to have two small ones.
+There is no setup file for macOS or Linux. The app is written to run there too, but has to be [built from source](#build-from-source), and hasn't been tried.
 
 ## 1Password
 
@@ -104,14 +92,6 @@ For consoles of switches, routers and other devices on a serial port or USB adap
 **Break**, at the right of the tab strip, sends a break signal, which many devices need to reach their boot menu or recover a password. If a USB adapter is unplugged, the session reconnects when it comes back.
 
 On Windows, the console of a virtual machine works too: enter its named pipe, such as `\\.\pipe\myvm`. For Hyper-V, Gangway Remote has to run as administrator.
-
-## Installing on Windows
-
-Run `Gangway Remote_<version>_x64-setup.exe`. It installs for your own Windows account, without administrator rights, and a newer setup file upgrades the app in place. If Microsoft's WebView2 is missing, setup downloads it; Windows 11 comes with it. The setup file isn't signed, so SmartScreen may warn about it on other PCs.
-
-Uninstall it in Windows **Settings > Apps**. Your connections stay on the PC unless you tick the box to delete the app's data.
-
-For a new version, change `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, then build. The first build downloads the tool that makes the setup file, NSIS.
 
 ## Web pages
 
@@ -203,6 +183,28 @@ If each person has an account of their own on the servers, right-click the share
 ## Panes and windows
 
 Drag a tab to an edge of a session to split the window, onto another tab strip to move it there, or out of the window to give it a window of its own. Right-clicking a tab offers the same. Sessions stay connected throughout. Closing a detached window puts its tabs back in the main one, and closing the main window closes everything.
+
+## Build from source
+
+Needs Rust, Node.js and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
+
+```
+npm install
+npm run tauri dev      # development, with live reload
+npm run tauri build    # setup file in src-tauri/target/release/bundle/nsis
+```
+
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs e2e/speaker.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts, VNC keys and sound.
+
+End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw`, the SSH agent and other Windows computers. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
+
+```
+node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
+```
+
+Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one. `real-displays` checks full screen on the displays that this computer has, and covers everything on them for a few seconds; the other steps pretend to have two small ones.
+
+For a new version, change `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, then build. The first build downloads the tool that makes the setup file, NSIS.
 
 ## How it fits together
 
