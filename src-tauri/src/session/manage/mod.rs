@@ -1,0 +1,206 @@
+//! Managing Windows computers: a PowerShell terminal, and the services and Hyper-V tabs. All of it
+//! goes through Windows PowerShell on this computer, which knows how to reach the others.
+
+#[cfg(windows)]
+mod console;
+#[cfg(windows)]
+mod run;
+
+#[cfg(windows)]
+pub use run::{shell, tools};
+
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use super::{retry::Failure, SessionIo};
+use crate::{model::NodeKind, Credentials};
+
+/// The computer to manage, as handed to the scripts.
+#[derive(Serialize, Zeroize, ZeroizeOnDrop)]
+pub struct Target {
+    #[zeroize(skip)]
+    kind: NodeKind,
+    host: String,
+    port: u16,
+    /// This computer. It needs no connection, and can't be managed as someone else.
+    local: bool,
+    /// Empty for the account that Windows is signed in with.
+    username: String,
+    password: String,
+}
+
+impl Target {
+    pub fn is_local(host: &str) -> bool {
+        let named = std::env::var("COMPUTERNAME").unwrap_or_default();
+        ["localhost", ".", "127.0.0.1", "::1"].contains(&host.to_lowercase().as_str())
+            || host.eq_ignore_ascii_case(&named) && !named.is_empty()
+    }
+
+    pub async fn new(
+        kind: NodeKind,
+        host: &str,
+        port: u16,
+        credentials: Option<Credentials>,
+        io: &SessionIo,
+    ) -> Result<Self, String> {
+        let mut target = Self {
+            kind,
+            host: host.into(),
+            port,
+            local: Self::is_local(host),
+            username: String::new(),
+            password: String::new(),
+        };
+        let Some(credentials) = credentials.filter(|c| !c.username.is_empty()) else {
+            return Ok(target);
+        };
+        target.username = full_name(&credentials.username, &credentials.domain);
+        target.password = match &credentials.password {
+            Some(password) => password.to_string(),
+            None => {
+                let title = format!("Sign in: {}", credentials.name);
+                let label = format!("Password for {}", target.username);
+                io.ask_text(&title, &label, true)
+                    .await
+                    .ok_or("Cancelled.")?
+            }
+        };
+        Ok(target)
+    }
+}
+
+fn full_name(username: &str, domain: &str) -> String {
+    if domain.is_empty() || username.contains(['\\', '@']) {
+        username.into()
+    } else {
+        format!("{domain}\\{username}")
+    }
+}
+
+/// Why a script couldn't connect, or lost its connection.
+#[derive(Debug, Deserialize)]
+struct Failed {
+    /// PowerShell's name for the error, which is the same in every language.
+    code: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    failed: Option<Failed>,
+}
+
+impl Failed {
+    fn explain(self, target: &Target) -> Failure {
+        let host = &target.host;
+        let who = match target.username.as_str() {
+            "" => "your own Windows account".to_string(),
+            name => name.to_string(),
+        };
+        let lost = |message: String| Failure::lost(message);
+        match self.code.as_str() {
+            "ServerNotTrusted" => format!(
+                "Windows only signs in to {host} if it is in the same domain, answers over HTTPS (port 5986), or is on this computer's list of trusted hosts. To add it, run this in PowerShell as administrator: Set-Item WSMan:\\localhost\\Client\\TrustedHosts -Value '{}' -Concatenate",
+                host.replace('\'', "''")
+            )
+            .into(),
+            "LogonFailure" => {
+                format!("{host} didn't accept the user name or password of {who}.").into()
+            }
+            "AccessDenied" => format!(
+                "{host} didn't let {who} in. The account needs to be an administrator or in the group Remote Management Users there."
+            )
+            .into(),
+            "CannotConnect" | "WinRMOperationTimeout" | "WinRMHttpError" => lost(format!(
+                "{host} doesn't answer on port {}. Remote management may be off there: turn it on by running Enable-PSRemoting as administrator on that computer.",
+                target.port
+            )),
+            "NetworkPathNotFound" | "ComputerNotFound" => {
+                lost(format!("There is no computer called {host} on the network."))
+            }
+            _ => lost(self.message.trim().to_string()),
+        }
+    }
+}
+
+/// What the script said about connecting, if this line is about that.
+fn failure(line: &str, target: &Target) -> Option<Failure> {
+    let reply: Reply = serde_json::from_str(line).ok()?;
+    reply.failed.map(|failed| failed.explain(target))
+}
+
+#[cfg(not(windows))]
+mod run {
+    use super::*;
+    use crate::session::{Screen, SessionCommand};
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    const WINDOWS_ONLY: &str = "Managing Windows computers only works from Windows.";
+
+    pub async fn shell(
+        _: &Target,
+        _: &mut Screen,
+        _: &SessionIo,
+        _: &mut UnboundedReceiver<SessionCommand>,
+    ) -> Result<(), Failure> {
+        Err(WINDOWS_ONLY.into())
+    }
+
+    pub async fn tools(
+        _: &Target,
+        _: &SessionIo,
+        _: &mut UnboundedReceiver<SessionCommand>,
+    ) -> Result<(), Failure> {
+        Err(WINDOWS_ONLY.into())
+    }
+}
+#[cfg(not(windows))]
+pub use run::{shell, tools};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::retry::Retry;
+
+    fn target(username: &str) -> Target {
+        Target {
+            kind: NodeKind::Services,
+            host: "srv'1".into(),
+            port: 5985,
+            local: false,
+            username: username.into(),
+            password: "hunter2".into(),
+        }
+    }
+
+    #[test]
+    fn knows_this_computer() {
+        for host in ["localhost", "LocalHost", ".", "127.0.0.1", "::1"] {
+            assert!(Target::is_local(host), "{host}");
+        }
+        assert!(!Target::is_local("srv1") && !Target::is_local(""));
+    }
+
+    #[test]
+    fn puts_the_domain_in_front_only_once() {
+        assert_eq!(full_name("ana", "CORP"), "CORP\\ana");
+        assert_eq!(full_name("CORP\\ana", "CORP"), "CORP\\ana");
+        assert_eq!(full_name("ana@corp.test", "CORP"), "ana@corp.test");
+        assert_eq!(full_name("ana", ""), "ana");
+    }
+
+    #[test]
+    fn explains_failures_without_the_password() {
+        let explain = |code: &str| {
+            let line = format!(r#"{{"failed":{{"code":"{code}","message":"Said PowerShell. "}}}}"#);
+            failure(&line, &target("CORP\\ana")).unwrap()
+        };
+        let trust = explain("ServerNotTrusted");
+        assert!(trust.message.contains("-Value 'srv''1'") && trust.retry == Retry::No);
+        assert!(explain("LogonFailure").message.contains("CORP\\ana"));
+        assert_eq!(explain("CannotConnect").retry, Retry::Yes);
+        assert_eq!(explain("Else").message, "Said PowerShell.");
+        assert!(!trust.message.contains("hunter2"));
+        assert!(failure(r#"{"ready":true}"#, &target("")).is_none());
+    }
+}

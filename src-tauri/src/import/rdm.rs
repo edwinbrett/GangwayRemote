@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Map, Value};
 
 use super::{
-    count, custom_port, left_out, missing_note, node, nothing_note, password_note,
+    count, custom_port, https_port, left_out, missing_note, node, nothing_note, password_note,
     placeholder_note, plain, prompt, serial_note, split_port, web_address, Import,
 };
 use crate::model::{
@@ -146,6 +146,8 @@ fn kind(entry: &Value) -> Entry {
         "VNC" | "4" => NodeKind::Vnc,
         "Serial" | "75" => NodeKind::Serial,
         "WebBrowser" | "5" => NodeKind::Web,
+        "HyperV" | "17" => NodeKind::HyperV,
+        "PowerShellRemoteConsole" | "90" => NodeKind::PowerShell,
         _ => {
             let known = match name.as_str() {
                 "2" => "RDPFilename",
@@ -153,14 +155,12 @@ fn kind(entry: &Value) -> Entry {
                 "7" => "TeamViewer",
                 "8" => "Putty",
                 "9" => "Ftp",
-                "17" => "HyperV",
                 "31" => "Contact",
                 "40" => "PowerShell",
                 "42" => "Shortcut",
                 "45" => "Document",
                 "64" => "AppleRemoteDesktop",
                 "76" => "SSHTunnel",
-                "90" => "PowerShellRemoteConsole",
                 "95" => "Scp",
                 "96" => "Sftp",
                 other if other.parse::<u32>().is_ok() => {
@@ -255,6 +255,11 @@ fn read(entries: Vec<Value>) -> Result<Import, String> {
             }
             NodeKind::Rdp => split_port(&first(entry, &["Url", "Host"])),
             NodeKind::Vnc => split_port(&first(entry, &["VNC.Host", "Host", "Url"])),
+            NodeKind::HyperV => split_port(&first(entry, &["HyperV.Host", "Host", "Url"])),
+            NodeKind::PowerShell => split_port(&first(
+                entry,
+                &["PowerShell.Host", "PowerShell.RemoteHost", "Host", "Url"],
+            )),
             _ => split_port(&first(entry, &["Terminal.Host", "Host", "Url"])),
         };
         if host.is_empty() {
@@ -283,12 +288,14 @@ fn read(entries: Vec<Value>) -> Result<Import, String> {
             let ports: &[&str] = match kind {
                 NodeKind::Rdp => &["HostPort"],
                 NodeKind::Vnc => &["VNC.Port"],
-                NodeKind::Web => &[],
+                NodeKind::Web | NodeKind::HyperV => &[],
+                NodeKind::PowerShell => &["PowerShell.Port"],
                 _ => &["Terminal.HostPort"],
             };
             first(entry, ports).parse().ok()
         });
-        new.port = custom_port(kind, port);
+        let https = yes(entry, "PowerShell.UseSSL") || yes(entry, "HyperV.UseSSL");
+        new.port = custom_port(kind, https_port(kind, port, https));
         // Telnet signs in through the terminal.
         if kind != NodeKind::Telnet {
             let inherited = parent.is_some_and(|p| p.1);
@@ -385,6 +392,8 @@ fn credential(
             "Terminal.Username",
             "VNC.MsUser",
             "Web.UserName",
+            "PowerShell.UserName",
+            "HyperV.UserName",
             "GroupDetails.UserName",
             "Credentials.UserName",
         ],
@@ -396,6 +405,8 @@ fn credential(
             "Terminal.Domain",
             "VNC.MsDomain",
             "Web.Domain",
+            "PowerShell.Domain",
+            "HyperV.Domain",
             "GroupDetails.Domain",
             "Credentials.Domain",
         ],
@@ -603,6 +614,9 @@ mod tests {
                 <Connection><ConnectionType>WebBrowser</ConnectionType><Name>web</Name><Url>http://me:s3cret@nas.test:5000/ui;a=1</Url>
                   <Web><UserName>admin</UserName></Web></Connection>
                 <Connection><ConnectionType>PowerShell</ConnectionType><Name>script</Name></Connection>
+                <Connection><ConnectionType>PowerShellRemoteConsole</ConnectionType><Name>remote shell</Name>
+                  <PowerShell><Host>srv9</Host><UseSSL>true</UseSSL><UserName>ana</UserName><Domain>CORP</Domain></PowerShell></Connection>
+                <Connection><ConnectionType>HyperV</ConnectionType><Name>machines</Name><HyperV><Host>hv9</Host></HyperV></Connection>
                 <Connection><ConnectionType>RDPConfigured</ConnectionType><Name>empty</Name></Connection>
                 </ArrayOfConnection>"#,
             )
@@ -618,6 +632,17 @@ mod tests {
         let vnc = find(&import, "vnc");
         assert_eq!((vnc.port, vnc.notes.as_str()), (Some(5901), "Second floor"));
         assert!(vnc.view_only && !vnc.share_clipboard);
+        let console = find(&import, "remote shell");
+        assert_eq!(
+            (console.kind, console.host.as_str(), console.port),
+            (NodeKind::PowerShell, "srv9", Some(5986))
+        );
+        assert_eq!(console.credential.domain, "CORP");
+        let machines = find(&import, "machines");
+        assert_eq!(
+            (machines.kind, machines.host.as_str()),
+            (NodeKind::HyperV, "hv9")
+        );
         let web = find(&import, "web");
         assert_eq!((web.kind, web.port), (NodeKind::Web, None));
         assert_eq!(web.host, "http://me@nas.test:5000/ui;a=1");

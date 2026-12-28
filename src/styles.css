@@ -93,6 +93,27 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .address .fill { flex: none; }
 .session.web .message { flex: none; margin: 0; padding: 4px 12px; border-bottom: 1px solid var(--line); }
 .page { flex: 1; min-height: 0; }
+.manage { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+.manage .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border-bottom: 1px solid var(--line); }
+.manage .bar input { flex: 1 1 140px; max-width: 280px; margin-right: auto; }
+.manage .bar select { width: auto; }
+.manage .warning { display: flex; align-items: center; gap: 12px; margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.manage .warning button { flex: none; color: var(--text); }
+.manage .table { flex: 1; min-height: 0; overflow: auto; }
+.manage .table:focus-visible { outline-offset: -2px; }
+.manage .table > .muted { margin: 0; padding: 10px; }
+.manage table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.manage th { position: sticky; top: 0; padding: 5px 10px; background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 400; text-align: left; }
+.manage td { padding: 4px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.manage tr:hover td { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.manage tr[aria-selected="true"] td { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.manage td:not(.wide, .state) { color: var(--muted); }
+.manage td[data-state="Running"]::before { content: "●"; margin-right: 6px; color: var(--accent-mark); font-size: 10px; }
+.manage .state { width: 130px; }
+.manage .mode { width: 140px; }
+.manage .number { width: 76px; font-variant-numeric: tabular-nums; text-align: right; }
+.manage .uptime { width: 110px; }
+.manage .account { width: 24%; }
 .divider { position: absolute; background: var(--line); touch-action: none; }
 .divider:hover, .divider:focus-visible, .divider:active { background: var(--accent-mark); outline: none; }
 .divider.row { cursor: col-resize; }
@@ -165,7 +186,7 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 .tunnels legend { padding: 0 0 4px; }
 .tunnels .row { align-items: center; align-self: stretch; gap: 6px; }
 .tunnels input.port { width: 78px; }
-.segments { display: flex; gap: 16px; margin: 0; padding: 0; border: 0; }
+.segments { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; border: 0; }
 .segments legend { padding: 0 0 4px; }
 .segments label, dialog label.check { flex-direction: row; align-items: center; gap: 6px; }
 .fingerprint { padding: 8px; border-radius: 5px; background: var(--panel); overflow-wrap: anywhere; user-select: text; }

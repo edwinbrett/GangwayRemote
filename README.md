@@ -3,7 +3,7 @@
   <img src="src/assets/logo-on-light.svg" alt="Gangway Remote" width="420">
 </picture>
 
-A desktop app for RDP, VNC, SSH, Telnet and serial sessions and web pages, with credentials from 1Password or Bitwarden. Built with Rust, Tauri 2, IronRDP and russh.
+A desktop app for RDP, VNC, SSH, Telnet and serial sessions, web pages and managing Windows computers, with credentials from 1Password or Bitwarden. Built with Rust, Tauri 2, IronRDP and russh.
 
 ## Run it
 
@@ -17,7 +17,7 @@ npm run tauri build    # setup file in src-tauri/target/release/bundle/nsis
 
 Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
 
-End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw` and the SSH agent. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
+End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw`, the SSH agent and other Windows computers. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
 ```
 node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/target/debug/testservers.exe e2e/fakeop/target/debug e2e/out
@@ -91,6 +91,18 @@ Pages can't use this app's functions or see its data. They share cookies with ea
 
 A page is hidden for a moment while a menu or dialog lies over it. Pages can't go through a jump host yet: set it to none for that connection, or add a tunnel to the page in an SSH connection and open `localhost` with that port.
 
+## Managing Windows computers
+
+Three types of connection use Windows PowerShell, and work only from Windows:
+
+- **PowerShell** opens a shell in the terminal, with tasks and broadcast as in the others. Leaving it ends the session.
+- **Services** lists the services of a computer. Start, stop and restart them, or change how they start. Before stopping one, it says which others stop with it.
+- **Hyper-V** lists virtual machines. Start, shut down, save, pause, reset, turn off or checkpoint them. **Console** shows a machine's screen in Windows' own viewer, which signs in with your own account.
+
+Enter `localhost` for this computer. It is managed as you, so changing services or using Hyper-V there takes running Gangway Remote as administrator, or for Hyper-V being in the group Hyper-V Administrators.
+
+Other computers need Windows Remote Management, which is on by default on Windows Server and turned on elsewhere with `Enable-PSRemoting`. Leave the user name empty to sign in with your own Windows account. Without a domain in common, Windows refuses to sign in unless the computer answers over HTTPS (enter port 5986) or is on this computer's list of trusted hosts; the message then says how to add it. Only add computers on networks you trust, since Windows can't check that they are who they say. These connections can't go through a jump host yet.
+
 ## Tunnels
 
 An SSH connection can open ports on this computer that lead to places its server can reach, such as a database or an internal web page. Add them under **Tunnels** in the connection: with 15432 → `db.internal` 5432, a program here that connects to `localhost:15432` reaches the database. They open when the session connects, also after a reconnect, and close with it.
@@ -105,7 +117,7 @@ When a working connection drops, the tab counts down and connects again by itsel
 
 ## Tasks
 
-A task is one or more saved commands. Add them under **Tasks** in the gear menu, and offer each one on every SSH, Telnet and serial connection, on everything in a folder, or on a single connection. Run them from **Tasks** at the right of a session's tab strip or from the tab's menu. Right-clicking an SSH connection in the list can connect and run one as soon as the shell is ready.
+A task is one or more saved commands. Add them under **Tasks** in the gear menu, and offer each one on every SSH, Telnet, serial and PowerShell connection, on everything in a folder, or on a single connection. Run them from **Tasks** at the right of a session's tab strip or from the tab's menu. Right-clicking an SSH connection in the list can connect and run one as soon as the shell is ready.
 
 The commands are typed into the terminal, followed by Enter, so whatever is in the foreground there gets them, after anything already typed on the line. A reconnect doesn't run them again. They are saved as plain text, so leave passwords out.
 
@@ -115,7 +127,7 @@ Right-click or Ctrl+V pastes. Ctrl+C copies while text is selected, and otherwis
 
 ## Broadcast input
 
-With two or more SSH, Telnet or serial sessions in a window, **Broadcast** at the right of the tab strip types in several of them at once. It starts with the ones on screen, and you can add others. What you type or paste in any of them goes to all, and a task run in one runs in all. Sessions that take part have an orange border and tab, and **Stop broadcast** ends it with one click.
+With two or more SSH, Telnet, serial or PowerShell sessions in a window, **Broadcast** at the right of the tab strip types in several of them at once. It starts with the ones on screen, and you can add others. What you type or paste in any of them goes to all, and a task run in one runs in all. Sessions that take part have an orange border and tab, and **Stop broadcast** ends it with one click.
 
 A session that loses its connection or moves to another window leaves the broadcast, and doesn't rejoin by itself. Mouse clicks aren't copied.
 
@@ -129,7 +141,7 @@ Downloads go to your Downloads folder and never replace a file there: a second `
 
 **Import from Royal TS, RDM or .rdp**, under the gear, reads `.rdp` files, Royal TS documents (`.rtsz`, `.rtsx`) and exports of Devolutions Remote Desktop Manager (`.rdm`, `.xml`, `.json`), and shows what it found before saving anything. Folders, addresses, ports, user names, key file paths, notes and the clipboard setting come across.
 
-Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Kinds of connection this app doesn't have are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings.
+Passwords don't: these files encrypt them, and this app only keeps references to 1Password or Bitwarden. A Royal TS document that is encrypted as a whole or locked down has to be saved without that first. Kinds of connection this app doesn't have are listed as left out. Serial connections keep their port and its settings. VNC connections also keep their view only and clipboard settings. PowerShell and Hyper-V connections come from both programs, and Windows services from Royal TS.
 
 Export from Remote Desktop Manager without a master key. It leaves out user names and domains unless **Credentials** is ticked; that also puts passwords in the file, so delete it after importing. Local SSH tunnels come across too. Gateways, VPNs and proxies don't, and the preview says how many connections use one.
 
@@ -151,6 +163,7 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/bitwarden.rs` | Calls to the `bw` CLI, and its session key |
 | `src-tauri/src/ssh_agent.rs` | Lists keys in the SSH agent of 1Password or Bitwarden and signs in with them |
 | `src-tauri/src/web.rs`, `src/WebPage.tsx` | Web pages, and filling in sign-ins |
+| `src-tauri/src/session/manage/`, `src/ManagePanel.tsx` | PowerShell, Windows services and Hyper-V. The `.ps1` files are built into the app |
 | `src-tauri/src/trust.rs` | Remembered SSH host keys, and RDP and VNC certificates |
 | `src-tauri/src/session/` | One module per protocol, plus jump hosts, tunnels, reconnecting, files over SFTP and the clipboard. Each session runs on its own thread |
 
@@ -167,9 +180,11 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 - VNC doesn't do RealVNC's or UltraVNC's own sign-in, encryption without a certificate, or resizing the server's desktop to the window. Its clipboard carries only text in Western European characters; others arrive as question marks.
 - A serial line can't tell the device how large the terminal is, so full-screen programs assume 80 by 24 unless you set it there, for example with `stty rows 40 cols 120`.
 - Web pages in tabs are made for Windows. On macOS and Linux they haven't been tried; Linux needs X11 and can't move them to another window.
+- The app starts PowerShell with its script on the command line, which antivirus software can take for an attack. Nothing in it is hidden: signing the app is the way to earn its trust, not turning protection off.
 - Telnet is unencrypted, and signs in through the terminal rather than with saved credentials.
 
 ## Roadmap
 
 - **Web pages through jump hosts.**
-- **Management and sharing**: Hyper-V, PowerShell, Windows services and events, and encrypted shared files.
+- **Management through jump hosts, and Windows events.**
+- **Encrypted shared files.**

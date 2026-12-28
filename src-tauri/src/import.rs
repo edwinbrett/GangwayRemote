@@ -150,6 +150,14 @@ fn web_address(text: &str) -> (String, bool) {
     }
 }
 
+/// Managing over HTTPS goes by its port here.
+fn https_port(kind: NodeKind, port: Option<u16>, https: bool) -> Option<u16> {
+    match port {
+        None | Some(0 | 5985) if https && kind.is_managed() => Some(5986),
+        _ => port,
+    }
+}
+
 /// Lines are `name:type:value`, and names are case-insensitive.
 fn rdp_settings(text: &str) -> HashMap<String, String> {
     text.lines()
@@ -241,7 +249,7 @@ fn placeholder_note(n: usize) -> String {
 }
 
 fn nothing_note() -> String {
-    "There are no RDP, VNC, SSH, Telnet, serial or web connections in this document.".into()
+    "There are no connections in this document that Gangway Remote can open.".into()
 }
 
 type Object = HashMap<String, String>;
@@ -407,6 +415,9 @@ fn royal(text: &str) -> Result<Import, String> {
                 "RoyalSSHConnection" => NodeKind::Ssh,
                 "RoyalVNCConnection" => NodeKind::Vnc,
                 "RoyalWebConnection" => NodeKind::Web,
+                "RoyalPowerShellConnection" => NodeKind::PowerShell,
+                "RoyalHyperVConnection" => NodeKind::HyperV,
+                "RoyalWindowsServicesConnection" => NodeKind::Services,
                 other => {
                     let short = other.strip_prefix("Royal").unwrap_or(other);
                     let short = short.strip_suffix("Connection").unwrap_or(short);
@@ -468,7 +479,8 @@ fn royal(text: &str) -> Result<Import, String> {
             });
             // Royal TS leaves out 22, even for Telnet.
             let royal_default = Some(22).filter(|_| kind == NodeKind::Telnet);
-            new.port = custom_port(kind, port_in_address.or(port).or(royal_default));
+            let port = port_in_address.or(port).or(royal_default);
+            new.port = custom_port(kind, https_port(kind, port, yes(object, "UseHTTPS")));
             new.credential = credential(object, inherited);
             new.share_clipboard = !get(object, "RedirectClipboard").eq_ignore_ascii_case("false")
                 && !yes(object, "DisableClipboardTransfer");
@@ -721,6 +733,25 @@ mod tests {
         assert!(!everything.contains("QUJDREVG"));
         assert!(everything.contains("1 saved password was not imported"));
         assert!(everything.contains("1 item uses credentials"));
+    }
+
+    #[test]
+    fn reads_management_connections() {
+        let xml = "<RTSZDocument>
+            <RoyalPowerShellConnection><ID>1</ID><Name>shell</Name><URI>srv1</URI><Port>5985</Port>
+              <UseHTTPS>True</UseHTTPS></RoyalPowerShellConnection>
+            <RoyalHyperVConnection><ID>2</ID><Name>host</Name><URI>hv1</URI></RoyalHyperVConnection>
+            <RoyalWindowsServicesConnection><ID>3</ID><Name>svc</Name><URI>srv2</URI></RoyalWindowsServicesConnection>
+            </RTSZDocument>";
+        let import = read(xml.as_bytes()).unwrap();
+        document(&import);
+        let get = |name| {
+            let n = find(&import, name);
+            (n.kind, n.host.as_str(), n.port)
+        };
+        assert_eq!(get("shell"), (NodeKind::PowerShell, "srv1", Some(5986)));
+        assert_eq!(get("host"), (NodeKind::HyperV, "hv1", None));
+        assert_eq!(get("svc"), (NodeKind::Services, "srv2", None));
     }
 
     #[test]

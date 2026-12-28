@@ -19,6 +19,10 @@ pub enum NodeKind {
     Serial,
     /// The whole address is in `host`.
     Web,
+    PowerShell,
+    HyperV,
+    /// Windows services.
+    Services,
 }
 
 impl NodeKind {
@@ -29,7 +33,14 @@ impl NodeKind {
             NodeKind::Ssh => 22,
             NodeKind::Telnet => 23,
             NodeKind::Vnc => 5900,
+            // Windows Remote Management. Port 5986 is the one over HTTPS.
+            NodeKind::PowerShell | NodeKind::HyperV | NodeKind::Services => 5985,
         }
+    }
+
+    /// Goes through Windows PowerShell.
+    pub fn is_managed(self) -> bool {
+        matches!(self, Self::PowerShell | Self::HyperV | Self::Services)
     }
 }
 

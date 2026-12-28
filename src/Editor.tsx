@@ -4,7 +4,7 @@ import { folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
 import { shortAddress, webAddress } from "./quick";
 
-const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial", web: "Web" };
+const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial", web: "Web", powershell: "PowerShell", hyperv: "Hyper-V", services: "Services" };
 
 const MANAGERS: Record<api.Manager, { name: string; scheme: string; example: string }> = {
   onepassword: { name: "1Password", scheme: "op://", example: "op://Vault/Item/password" },
@@ -49,13 +49,15 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
   const isFolder = draft.kind === "folder";
   const isSerial = draft.kind === "serial";
   const isWeb = draft.kind === "web";
+  const isManaged = api.isManaged(draft.kind);
+  const noJumps = isWeb || isManaged;
   const showKey = draft.kind === "ssh" || isFolder;
   const inherited = folderJump(nodes, draft);
   const servers = nodes
     .filter((n) => n.kind === "ssh" && n.id !== draft.id)
     .map((n) => ({ id: n.id, path: folderPath(n) }))
     .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
-  const showDomain = draft.kind === "rdp" || isFolder;
+  const showDomain = draft.kind === "rdp" || isManaged || isFolder;
 
   const pick = (change: Partial<api.Credential>) => {
     setCredential(change);
@@ -87,7 +89,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
       {!isFolder && (
         <fieldset className="segments">
           <legend>Type</legend>
-          {(["rdp", "vnc", "ssh", "telnet", "serial", "web"] as const).map((kind) => (
+          {(["rdp", "vnc", "ssh", "telnet", "serial", "web", "powershell", "hyperv", "services"] as const).map((kind) => (
             <label key={kind}>
               <input type="radio" name="kind" checked={draft.kind === kind} onChange={() => set({ kind })} />
               {KIND_LABEL[kind]}
@@ -106,7 +108,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         <div className="row">
           <label className="grow">
             Host name or IP address
-            <input required autoFocus spellCheck={false} value={draft.host} onChange={(e) => set({ host: e.target.value })} />
+            <input required autoFocus spellCheck={false} placeholder={isManaged ? "localhost for this computer" : ""} value={draft.host} onChange={(e) => set({ host: e.target.value })} />
           </label>
           <label className="port">
             Port
@@ -132,20 +134,20 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         </label>
       </div>
 
-      {/* Pages can't use one yet, so all there is to choose is to go without the folder's. */}
-      {!isSerial && (!isWeb || inherited || draft.jump) && <label>
+      {/* These can't use one yet, so all there is to choose is to go without the folder's. */}
+      {!isSerial && (!noJumps || inherited || draft.jump) && <label>
         Jump host
         {/* Without a folder there is nothing to inherit, so both ways to say "none" are the same. */}
         <select value={draft.jump ?? (draft.parentId ? "inherit" : "")} onChange={(e) => set({ jump: e.target.value === "inherit" ? null : e.target.value })}>
           {draft.parentId && <option value="inherit">Same as the folder ({inherited ? inherited.name : "none"})</option>}
           <option value="">None, connect directly</option>
-          {servers.filter((s) => !isWeb || s.id === draft.jump).map((s) => (
+          {servers.filter((s) => !noJumps || s.id === draft.jump).map((s) => (
             <option key={s.id} value={s.id}>
               {s.path}
             </option>
           ))}
         </select>
-        {isWeb && draft.jump !== "" && <span className="muted">Web pages can't go through a jump host yet. Choose None to open it directly.</span>}
+        {noJumps && draft.jump !== "" && <span className="muted">{`${isWeb ? "Web pages" : "These connections"} can't go through a jump host yet. Choose None to connect directly.`}</span>}
       </label>}
 
       {draft.kind !== "telnet" && !isSerial && (
@@ -171,12 +173,12 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
             <>
               <div className="row">
                 <label className="grow">
-                  {draft.kind === "vnc" ? "User name, if it has any" : "User name"}
+                  {draft.kind === "vnc" ? "User name, if it has any" : isManaged ? "User name, or empty for your own" : "User name"}
                   <input autoComplete="off" spellCheck={false} value={credential.username} onChange={(e) => setCredential({ username: e.target.value })} />
                 </label>
                 {showDomain && (
                   <label className="grow">
-                    Domain (RDP)
+                    {isFolder ? "Domain (Windows)" : "Domain"}
                     <input spellCheck={false} value={credential.domain} onChange={(e) => setCredential({ domain: e.target.value })} />
                   </label>
                 )}
@@ -215,6 +217,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
           )}
         </>
       )}
+      {isManaged && <p className="muted">Uses Windows Remote Management, which has to be on at the other computer. Port 5986 is the one over HTTPS.</p>}
       {api.isDesktop(draft.kind) && (
         <label className="check">
           <input type="checkbox" checked={draft.shareClipboard} onChange={(e) => set({ shareClipboard: e.target.checked })} />

@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import * as api from "./api";
 import { inputFor, isTyped } from "./broadcast";
 import { FilePanel } from "./FilePanel";
+import { Manager } from "./manage";
+import { ManagePanel } from "./ManagePanel";
 import { PromptDialog } from "./PromptDialog";
 import { keyboard } from "./keysyms";
 import { SCANCODES } from "./scancodes";
@@ -74,6 +76,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
   const surface = useRef<HTMLDivElement>(null);
   const focus = useRef<() => void>(() => {});
   const session = useRef(resume?.sessionId ?? "");
+  const [manager] = useState(() => (node.kind === "hyperv" || node.kind === "services" ? new Manager((request) => api.sessionInput(session.current, request)) : null));
   const update = (change: Partial<api.Status>) => {
     latest.current = { ...latest.current, ...change };
     setStatus(latest.current);
@@ -91,7 +94,7 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
     let settling = 0;
     update({ state: latest.current.state, tunnels: latest.current.tunnels });
 
-    const view = api.isDesktop(node.kind) ? startDesktop(surface.current!, id, node.kind === "vnc") : startTerminal(surface.current!, id, onTyped);
+    const view = manager ? startManager(manager) : api.isDesktop(node.kind) ? startDesktop(surface.current!, id, node.kind === "vnc") : startTerminal(surface.current!, id, onTyped);
     focus.current = view.focus;
     view.enable(latest.current.state === "connected");
 
@@ -208,7 +211,11 @@ function Attempt({ node, resume, pending, visible, focused, files, onFiles, onSt
 
   return (
     <>
-      <div ref={surface} className={`surface ${api.isDesktop(node.kind) ? "desktop" : "terminal"}`} />
+      {manager ? (
+        <ManagePanel kind={node.kind} manager={manager} connected={state === "connected"} visible={visible} />
+      ) : (
+        <div ref={surface} className={`surface ${api.isDesktop(node.kind) ? "desktop" : "terminal"}`} />
+      )}
       {files.open && (
         <FilePanel
           session={session.current}
@@ -286,6 +293,19 @@ interface View {
   dispose: () => void;
 }
 
+/** The panel shows it. There is nothing to draw or type here. */
+const startManager = (manager: Manager): View => ({
+  size: () => ({ width: 80, height: 24, scale: 100 }),
+  data: (data) => manager.receive(data),
+  focus: () => manager.focus(),
+  run: () => {},
+  type: () => {},
+  enable: (on) => void (on || manager.drop()),
+  contents: async () => null,
+  restore: async () => {},
+  dispose: () => manager.drop(),
+});
+
 /** Calls back when the element settles at a new, visible size. */
 function watchSize(element: HTMLElement, delay: number, callback: () => void) {
   let timer = 0;
@@ -303,7 +323,8 @@ function watchSize(element: HTMLElement, delay: number, callback: () => void) {
 
 function startTerminal(element: HTMLElement, id: string, onTyped: (data: string) => void): View {
   const terminal = new Terminal({
-    fontFamily: '"Cascadia Mono", Menlo, "DejaVu Sans Mono", Consolas, monospace',
+    // The Nerd Fonts only fill in the symbols that some prompts use.
+    fontFamily: '"Cascadia Mono", Menlo, "DejaVu Sans Mono", Consolas, "Symbols Nerd Font Mono", "MesloLGM Nerd Font Mono", "MesloLGS Nerd Font Mono", "MesloLGS NF", "CaskaydiaMono Nerd Font Mono", "CaskaydiaCove Nerd Font Mono", monospace',
     fontSize: 14,
     scrollback: 10000,
     // On by default on macOS, where it would get in the way of pasting.

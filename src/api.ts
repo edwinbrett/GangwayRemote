@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc" | "serial" | "web";
+export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc" | "serial" | "web" | "powershell" | "hyperv" | "services";
 export type CredentialMode = "inherit" | "prompt" | "onepassword" | "bitwarden";
 /** Apps that keep passwords, and have an SSH agent. */
 export type Manager = "onepassword" | "bitwarden";
@@ -130,10 +130,13 @@ export type DesktopInput =
 
 export type Answer = { text: string } | { confirm: boolean } | null;
 
-export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23, vnc: 5900, serial: 0, web: 0 };
+export const DEFAULT_PORT: Record<Kind, number> = { folder: 0, rdp: 3389, ssh: 22, telnet: 23, vnc: 5900, serial: 0, web: 0, powershell: 5985, hyperv: 5985, services: 5985 };
 
 /** Shown next to a connection's name. */
-export const badge = (kind: Kind) => (kind === "telnet" ? "TEL" : kind === "serial" ? "COM" : kind.toUpperCase());
+const BADGES: Partial<Record<Kind, string>> = { telnet: "TEL", serial: "COM", powershell: "PS", hyperv: "VM", services: "SVC" };
+export const badge = (kind: Kind) => BADGES[kind] ?? kind.toUpperCase();
+/** Goes through Windows' own remote management. */
+export const isManaged = (kind: Kind) => kind === "powershell" || kind === "hyperv" || kind === "services";
 export const isDesktop = (kind: Kind) => kind === "rdp" || kind === "vnc";
 
 export const newNode = (kind: Kind, parentId: string | null): Node => ({

@@ -13,6 +13,7 @@ import { testTunnels, TUNNEL_NODES } from "./tunnels.mjs";
 import { SERIAL_NODES, testSerial } from "./serial.mjs";
 import { testVnc, VNC_NODES } from "./vnc.mjs";
 import { testWeb, WEB_NODES } from "./web.mjs";
+import { MANAGE_NODES, testManage } from "./manage.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -48,6 +49,7 @@ writeFileSync(path.join(dataDir, "connections.json"), JSON.stringify({ version: 
   ...SERIAL_NODES,
   ...BITWARDEN_NODES,
   ...WEB_NODES,
+  ...MANAGE_NODES,
 ], tasks: TASKS }));
 
 const places = prepare(out);
@@ -73,7 +75,7 @@ const until = async (what, fn, ms = 10000) => {
 };
 
 // The browser slows down windows that happen to be covered, which would make timing depend on what else is on screen.
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0 --disable-features=CalculateNativeWinOcclusion" }, stdio: "ignore" });
+const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_POWERSHELL_SETUP: path.join(import.meta.dirname, "manage.ps1"), GANGWAY_POWERSHELL_LOG: path.join(out, "manage.log"), GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0 --disable-features=CalculateNativeWinOcclusion" }, stdio: "ignore" });
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -850,6 +852,13 @@ try {
       check, until, js, text, press, button, dialog, screen, notice, shot, openNode,
       logged: (from) => log.slice(from),
       documentFile: path.join(dataDir, "connections.json"),
+    }));
+
+  await step("manage", () =>
+    testManage({
+      check, until, sleep, js, text, press, button, dialog, screen, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow,
+      use: (socket) => (ws = socket),
+      logFile: path.join(out, "manage.log"),
     }));
 
   await step("web", () =>

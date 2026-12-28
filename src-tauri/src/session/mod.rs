@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod files;
+pub mod manage;
 pub mod picture;
 pub mod rdp;
 pub mod retry;

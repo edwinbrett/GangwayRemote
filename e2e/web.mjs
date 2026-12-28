@@ -94,7 +94,7 @@ export async function testWeb({ check, until, sleep, js, text, press, click, but
     await js(`document.querySelector('.toolbar button[aria-label="Add"]').click()`);
     await until("menu", () => js(`(() => { const b = [...document.querySelectorAll(".menu button")].find((b) => b.textContent === "New connection"); b?.click(); return !!b; })()`));
     await until("editor", async () => (await dialog()).includes("New connection") && (await shown(HOME)) === "hidden");
-    await js(`[...document.querySelectorAll('dialog input[name="kind"]')].at(-1).click()`);
+    await js(`[...document.querySelectorAll(".segments label")].find((l) => l.textContent.trim() === "Web").click()`);
     await until("web fields", async () => (await dialog()).includes("Address"));
     // It starts in the folder that is selected, which can have a jump host.
     await js(`(() => { const s = [...document.querySelectorAll("dialog label")].find((l) => l.firstChild.textContent.trim() === "Folder").querySelector("select"); s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);

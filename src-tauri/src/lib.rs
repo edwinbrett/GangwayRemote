@@ -217,6 +217,14 @@ async fn run_session(
     io: &SessionIo,
     commands: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
 ) -> Result<(), String> {
+    if node.kind.is_managed() {
+        if let Some((jump, _)) = jumps.last() {
+            return Err(format!(
+                "Managing a Windows computer can't go through a jump host yet, and this one is set to use \"{}\". Set its jump host to none to connect directly.",
+                jump.name
+            ));
+        }
+    }
     let mut route = Route {
         host: node.host.trim().into(),
         port: node.effective_port(),
@@ -235,20 +243,37 @@ async fn run_session(
         NodeKind::Folder => return Err("Folders can't be opened.".into()),
         NodeKind::Web => return Err("Web pages have no session.".into()),
         NodeKind::Telnet | NodeKind::Serial => None,
-        NodeKind::Ssh | NodeKind::Rdp | NodeKind::Vnc => {
+        kind if kind.is_managed() && session::manage::Target::is_local(node.host.trim()) => None,
+        _ => {
             let name = if node.name.is_empty() {
                 &node.host
             } else {
                 &node.name
             };
-            // Most VNC servers have a password and no users.
-            let named = node.kind != NodeKind::Vnc;
+            // Most VNC servers have a password and no users. Windows computers can be managed with
+            // the account that is signed in here.
+            let named = matches!(node.kind, NodeKind::Ssh | NodeKind::Rdp);
             Some(resolve_credentials(credential, name.clone(), named, io).await?)
         }
+    };
+    let target = if node.kind.is_managed() {
+        let (host, port) = (node.host.trim(), node.effective_port());
+        let credentials = credentials.take();
+        Some(session::manage::Target::new(node.kind, host, port, credentials, io).await?)
+    } else {
+        None
     };
     let mut policy = retry::Policy::default();
     loop {
         let result = match &mut credentials {
+            _ if target.is_some() && node.kind == NodeKind::PowerShell => {
+                let target = target.as_ref().expect("checked");
+                session::manage::shell(target, &mut screen, io, commands).await
+            }
+            _ if target.is_some() => {
+                let target = target.as_ref().expect("checked");
+                session::manage::tools(target, io, commands).await
+            }
             None if node.kind == NodeKind::Serial => {
                 session::serial::run(node.host.trim(), &node.serial, io, commands).await
             }
@@ -282,7 +307,7 @@ async fn run_session(
         if connected.is_some()
             && matches!(
                 node.kind,
-                NodeKind::Ssh | NodeKind::Telnet | NodeKind::Serial
+                NodeKind::Ssh | NodeKind::Telnet | NodeKind::Serial | NodeKind::PowerShell
             )
         {
             io.data(RESET_TERMINAL.into())?;
