@@ -1,9 +1,10 @@
-// Builds the setup file without the paths of this computer in it. Compilers put the place of every
+// Builds the setup file, with the licenses of the libraries and without the paths of this computer. Compilers put the place of every
 // library's source into the app for error messages, and with it the name of whoever built it.
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeNotices } from "./notices.mjs";
 
 const root = path.dirname(import.meta.dirname);
 const home = os.homedir();
@@ -15,7 +16,12 @@ if (process.platform === "win32") {
   const short = execFileSync("cmd", ["/d", "/c", `for %I in ("${cargo}") do @echo %~sI`], { encoding: "utf8", windowsVerbatimArguments: true }).trim();
   env.CFLAGS = [...new Set([cargo, short])].map((dir) => `/d1trimfile:${dir}\\`).join(" ");
 }
-const { status } = spawnSync("npx tauri build", { cwd: root, env, shell: true, stdio: "inherit" });
+// The setup file installs the licenses of the libraries next to the app.
+const notices = path.join(root, "src-tauri/target/notices");
+const resources = Object.fromEntries(writeNotices(notices).map((file) => [`target/notices/${file}`, file]));
+const config = path.join(notices, "tauri.json");
+writeFileSync(config, JSON.stringify({ bundle: { resources } }));
+const { status } = spawnSync(`npx tauri build --config "${config}"`, { cwd: root, env, shell: true, stdio: "inherit" });
 if (status) process.exit(status);
 
 const app = path.join(root, "src-tauri/target/release", process.platform === "win32" ? "gangway-remote.exe" : "gangway-remote");

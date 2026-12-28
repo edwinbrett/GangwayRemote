@@ -204,7 +204,7 @@ node e2e/run.mjs src-tauri/target/debug/gangway-remote.exe e2e/testservers/targe
 
 Add `bench` at the end to only time RDP over a simulated 50 Mbit/s link, or the start of a step's name, such as `files`, to only run that one. `real-displays` checks full screen on the displays that this computer has, and covers everything on them for a few seconds; the other steps pretend to have two small ones.
 
-For a new version, change `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, then run `npm run release`. Unlike `npm run tauri build`, it leaves the paths of your computer, and so your account's name, out of the app. The first build downloads the tool that makes the setup file, NSIS.
+For a new version, change `version` in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, then run `npm run release`. Unlike `npm run tauri build`, it leaves the paths of your computer, and so your account's name, out of the app. It also has the setup file install the licenses of the libraries, as `THIRD-PARTY-NOTICES.txt` and `RUST-NOTICES.html` next to the app; it stops if a library has none, so its text can be added to `scripts/notices`. The first build downloads the tool that makes the setup file, NSIS.
 
 ## How it fits together
 
