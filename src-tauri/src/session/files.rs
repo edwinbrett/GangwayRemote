@@ -188,8 +188,18 @@ fn numbered(path: &Path, n: usize) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Held to claim a name or to finish a file under it. Otherwise one download could find a name free,
+/// another finish under it, and the first then replace that.
+static NAMES: Mutex<()> = Mutex::new(());
+
+fn finish(part: &Path, path: &Path) -> std::io::Result<()> {
+    let _names = NAMES.lock().unwrap();
+    std::fs::rename(part, path)
+}
+
 /// Claims a name that isn't taken, by creating the file that the download is written to first.
 fn reserve(wanted: &Path) -> Result<(PathBuf, PathBuf, std::fs::File), String> {
+    let _names = NAMES.lock().unwrap();
     for n in 0..10_000 {
         let path = numbered(wanted, n);
         let mut part = path.clone().into_os_string();
@@ -317,7 +327,7 @@ async fn download_file(
         let _ = file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds.into()));
     }
     drop(file);
-    std::fs::rename(&part, &path).map_err(failed)?;
+    finish(&part, &path).map_err(failed)?;
     progress.complete(&partial);
     Ok(path)
 }
@@ -914,6 +924,26 @@ mod tests {
         assert_eq!(reserve_folder(&folder.join("d")).unwrap(), folder.join("d"));
         let second = reserve_folder(&folder.join("d")).unwrap();
         assert_eq!(second, folder.join("d (1)"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn downloads_that_end_as_others_start_keep_every_file() {
+        let folder = std::env::temp_dir().join(format!("sm-race-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let wanted = folder.join("a.txt");
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| {
+                    for _ in 0..40 {
+                        let (path, part, file) = reserve(&wanted).unwrap();
+                        drop(file);
+                        finish(&part, &path).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 320);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
