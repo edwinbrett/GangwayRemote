@@ -16,9 +16,10 @@ if (process.platform === "win32") {
   const short = execFileSync("cmd", ["/d", "/c", `for %I in ("${cargo}") do @echo %~sI`], { encoding: "utf8", windowsVerbatimArguments: true }).trim();
   env.CFLAGS = [...new Set([cargo, short])].map((dir) => `/d1trimfile:${dir}\\`).join(" ");
 }
-// The setup file installs the licenses of the libraries next to the app.
+// The setup file installs the app's license and those of the libraries next to the app.
 const notices = path.join(root, "src-tauri/target/notices");
 const resources = Object.fromEntries(writeNotices(notices).map((file) => [`target/notices/${file}`, file]));
+resources["../LICENSE.md"] = "LICENSE.md";
 const config = path.join(notices, "tauri.json");
 writeFileSync(config, JSON.stringify({ bundle: { resources } }));
 const { status } = spawnSync(`npx tauri build --config "${config}"`, { cwd: root, env, shell: true, stdio: "inherit" });
