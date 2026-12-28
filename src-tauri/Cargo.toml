@@ -1,6 +1,6 @@
 [package]
 name = "gangway-remote"
-version = "0.2.0"
+version = "0.3.0"
 description = "Remote session manager for RDP, VNC, SSH, Telnet, serial and web pages"
 edition = "2021"
 
