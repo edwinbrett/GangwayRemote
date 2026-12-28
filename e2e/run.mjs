@@ -14,6 +14,7 @@ import { SERIAL_NODES, testSerial } from "./serial.mjs";
 import { testVnc, VNC_NODES } from "./vnc.mjs";
 import { testWeb, WEB_NODES } from "./web.mjs";
 import { MANAGE_NODES, testManage } from "./manage.mjs";
+import { testShared } from "./shared.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -75,7 +76,8 @@ const until = async (what, fn, ms = 10000) => {
 };
 
 // The browser slows down windows that happen to be covered, which would make timing depend on what else is on screen.
-const child = spawn(app, { env: { ...process.env, PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_POWERSHELL_SETUP: path.join(import.meta.dirname, "manage.ps1"), GANGWAY_POWERSHELL_LOG: path.join(out, "manage.log"), GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0 --disable-features=CalculateNativeWinOcclusion" }, stdio: "ignore" });
+const start = (dataDir, more = {}) => spawn(app, { env: { ...process.env, USERNAME: "anna", USER: "anna", PATH: fakeOpDir + ";" + process.env.PATH, GANGWAY_DATA_DIR: dataDir, FAKE_BW: fakeBw, GANGWAY_DOWNLOADS: places.downloads, GANGWAY_POWERSHELL_SETUP: path.join(import.meta.dirname, "manage.ps1"), GANGWAY_POWERSHELL_LOG: path.join(out, "manage.log"), GANGWAY_SSH_AGENT: "\\\\.\\pipe\\gangway-test-agent", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0 --disable-features=CalculateNativeWinOcclusion", ...more }, stdio: "ignore" });
+const child = start(dataDir);
 let ws, next = 0;
 const waiting = new Map();
 const errors = [];
@@ -85,16 +87,16 @@ const cdp = (method, params = {}) => new Promise((res, rej) => {
   ws.send(JSON.stringify({ id, method, params }));
 });
 /** Pages of the app's own windows ("ui"), or web pages in its tabs ("web"). Each is a browser that writes down its port. */
-const targets = async (profile = "ui") => {
-  const [port] = readFileSync(path.join(dataDir, profile, "EBWebView", "DevToolsActivePort"), "utf8").split("\n");
+const targets = async (profile = "ui", data = dataDir) => {
+  const [port] = readFileSync(path.join(data, profile, "EBWebView", "DevToolsActivePort"), "utf8").split("\n");
   return (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page");
 };
 // Each window is a page with its own debugger. `ws` is the one being driven.
 const known = new Set();
-const newWindow = async () => {
+const newWindow = async (data = dataDir) => {
   let page;
   try {
-    page = (await targets()).find((t) => !known.has(t.id));
+    page = (await targets("ui", data)).find((t) => !known.has(t.id));
   } catch {}
   if (!page) return;
   known.add(page.id);
@@ -224,6 +226,7 @@ const unsteadyLink = async (port, target) => {
 };
 
 let mainWindow;
+const others = [];
 const step = async (name, fn) => {
   if (mode && !name.startsWith(mode)) return;
   if (mainWindow) ws = mainWindow;
@@ -741,7 +744,7 @@ try {
     check("Menus: the plus is to the left of the gear", plus[0] < gear[0] && plus[1] === gear[1]);
     await click(...plus);
     await until("plus menu", items);
-    check("Menus: the plus holds new connection and new folder", (await items()) === "New connection,New folder");
+    check("Menus: the plus holds new connection and new folder", (await items()) === "New connection,New folder,New shared folder,Open shared folder");
     await shot("30-plus");
     await click(...gear);
     await until("gear menu", async () => (await items()).includes("Import"));
@@ -759,7 +762,7 @@ try {
     await until("editor to close", async () => (await dialog()) === "");
 
     await rightClick("lab");
-    check("Menus: right-clicking a folder", (await items()) === "New connection,New folder,Edit,Delete");
+    check("Menus: right-clicking a folder", (await items()) === "New connection,New folder,Share with others,Edit,Delete");
     await press("Escape", "Escape", 27);
     await until("menu to close", async () => (await items()) === "");
     await rightClick("tel");
@@ -946,6 +949,23 @@ try {
   await step("files", () =>
     testFiles({ check, until, js, text, press, button, dialog, screen, notice, shot, openNode, choose, newWindow, unsteadyLink, places, mainWindow, targets, use: (socket) => (ws = socket) }));
 
+  await step("shared", () =>
+    testShared({
+      check, until, sleep, js, text, press, cdp, button, dialog, screen, shot, openNode, mainWindow, out,
+      use: (socket) => (ws = socket),
+      documentFile: path.join(dataDir, "connections.json"),
+      /** Another copy of the app, as another person on another computer has it. */
+      launch: async (data, user) => {
+        const other = start(data, { USERNAME: user, USER: user });
+        others.push(other);
+        const socket = await until("other app", () => newWindow(data).catch(() => null), 15000);
+        // Menus close when their window loses the focus, and only one of the two can have it.
+        await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
+        await until("its list", () => js(`!!document.querySelector(".tree")`));
+        return { socket, kill: () => other.kill() };
+      },
+    }));
+
   await step("quit", async () => {
     await openNode("tel");
     await until("banner", async () => (await screen()).includes("TELNET-READY"));
@@ -968,6 +988,7 @@ try {
 } catch (e) {
   check("run", false, e.message);
 } finally {
+  for (const other of others) other.kill();
   child.kill();
   server.kill();
   writeFileSync(path.join(out, "servers.log"), log);

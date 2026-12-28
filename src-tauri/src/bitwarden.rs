@@ -353,6 +353,22 @@ pub async fn unlock(password: &str) -> Result<(), String> {
     unlock_with(&mut *STATE.lock().await, password).await
 }
 
+/// For something outside a session, which can't ask for the master password.
+pub async fn read_unlocked(reference: &str) -> Result<Zeroizing<String>, String> {
+    let (id, field, name) = split(reference).ok_or("Not a Bitwarden reference.")?;
+    let mut state = STATE.lock().await;
+    let mut found = vault(&mut state, &["get", "item", id]).await;
+    if matches!(found, Err(Problem::Locked)) && unlock_through_app(&mut state).await {
+        found = vault(&mut state, &["get", "item", id]).await;
+    }
+    match found {
+        Ok(bytes) => value(&parse::<Item>(&bytes)?, field)
+            .ok_or_else(|| format!("The Bitwarden item \"{name}\" has no {}.", label(field))),
+        Err(Problem::Locked) => Err("Bitwarden is locked.".into()),
+        Err(Problem::Other(e)) => Err(format!("\"{name}\": {e}")),
+    }
+}
+
 /// Forgets the session key, without which the vault can't be read. Sessions that are open stay so.
 pub async fn lock() {
     STATE.lock().await.session = None;

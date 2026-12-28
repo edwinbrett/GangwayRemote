@@ -3,6 +3,7 @@ mod import;
 mod model;
 mod onepassword;
 mod session;
+mod shared;
 mod ssh_agent;
 mod store;
 mod trust;
@@ -36,6 +37,7 @@ const DOCUMENT_FILE: &str = "connections.json";
 /// From when the app was called Session Manager.
 const OLD_IDENTIFIER: &str = "app.sessionmanager.desktop";
 
+/// This computer's own connections, and those in shared folders that are open.
 struct CurrentDocument(Mutex<Document>);
 
 /// Credentials ready to use, including what was typed, so that a dropped connection can be made
@@ -52,27 +54,6 @@ pub struct Credentials {
     pub passphrase: Option<Zeroizing<String>>,
     /// Use an SSH agent.
     pub agent: Option<ssh_agent::Choice>,
-}
-
-#[tauri::command]
-fn load_document(store: State<Store>, current: State<CurrentDocument>) -> Result<Document, String> {
-    let document: Document = store.load(DOCUMENT_FILE)?.unwrap_or_default();
-    document.validate()?;
-    *current.0.lock().unwrap() = document.clone();
-    Ok(document)
-}
-
-#[tauri::command]
-fn save_document(
-    document: Document,
-    store: State<Store>,
-    current: State<CurrentDocument>,
-) -> Result<(), String> {
-    document.validate()?;
-    let mut current = current.0.lock().unwrap();
-    store.save(DOCUMENT_FILE, &document)?;
-    *current = document;
-    Ok(())
 }
 
 /// What is saved now, for windows that don't hold it themselves.
@@ -503,6 +484,7 @@ pub fn run() {
             };
             app.manage(Store::new(dir)?);
             app.manage(CurrentDocument(Mutex::default()));
+            app.manage(shared::Library::default());
             app.manage(Sessions::default());
             app.manage(windows::Handoffs::default());
             app.manage(trust::TrustLock::default());
@@ -523,8 +505,16 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            load_document,
-            save_document,
+            shared::load_library,
+            shared::save_library,
+            shared::shared_create,
+            shared::shared_open,
+            shared::shared_unlock,
+            shared::shared_settings,
+            shared::shared_password,
+            shared::shared_remove,
+            shared::shared_resolve,
+            shared::pick_shared,
             current_document,
             read_import,
             op_vaults,

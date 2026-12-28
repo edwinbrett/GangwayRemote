@@ -15,7 +15,7 @@ npm run tauri dev      # development, with live reload
 npm run tauri build    # setup file in src-tauri/target/release/bundle/nsis
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts and VNC keys.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw`, the SSH agent and other Windows computers. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 
@@ -156,6 +156,20 @@ Passwords don't: these files encrypt them, and this app only keeps references to
 
 Export from Remote Desktop Manager without a master key. It leaves out user names and domains unless **Credentials** is ticked; that also puts passwords in the file, so delete it after importing. Local SSH tunnels come across too. Gateways, VPNs and proxies don't, and the preview says how many connections use one.
 
+## Shared folders
+
+A team can use the same connections through an encrypted file. Right-click a folder and choose **Share with others**, or use the plus button to start an empty one. Put the file on a network drive, or in a folder that OneDrive or SharePoint copies to everyone's computer. The others choose **Open shared folder** and enter its password. The folder, its connections and the tasks for them then appear in everyone's list, and everyone can change them. To move something in or out, change its **Folder**.
+
+- Changes arrive within a few seconds, or as fast as OneDrive copies the file. The word next to the folder says how it is doing: **Shared**, **Saving**, **Offline**, **Locked** or **New password**.
+- Changes to different things are put together, even in the same connection. If two people change the same field, the one that reached the file first stays in use, and the other person is asked to choose. If one deletes something that another has changed, it stays.
+- Without the file, the last version you had keeps working. Changes you make are kept on your computer and go into the file later.
+- If OneDrive keeps two versions of the file, each computer puts its own changes back into the main one by itself. The extra copy can be deleted once everyone who made changes has opened the app again.
+- For the same reason, putting back an old version of the file doesn't undo changes: computers that have newer ones add them again.
+
+Passwords for servers aren't in the file, only `op://` and `bw://` references. Others need access to the same items: for 1Password, a shared vault, or an item with the same name in a vault that has the same name for each person. Host names, user names, notes and commands are in it. A jump host has to be in the same shared folder as what uses it.
+
+The file is encrypted with AES-256-GCM, with a key made from the password by Argon2id. Your own copy, in the app's data folder, is encrypted the same way. The app asks for the password once after each start, or gets it from 1Password or Bitwarden if you choose an item under **Sharing**. When someone leaves the team, change the password there, and also the passwords of the servers: they may have kept an older copy. The name of your account on this computer is saved with your changes, for the others to see.
+
 ## Panes and windows
 
 Drag a tab to an edge of a session to split the window, onto another tab strip to move it there, or out of the window to give it a window of its own. Right-clicking a tab offers the same. Sessions stay connected throughout. Closing a detached window puts its tabs back in the main one, and closing the main window closes everything.
@@ -170,6 +184,8 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 | `src-tauri/src/model.rs` | Saved document, validation and credential inheritance |
 | `src-tauri/src/import.rs` | Reads `.rdp` files and both Royal TS document layouts, and `import/rdm.rs` exports of Remote Desktop Manager |
 | `src-tauri/src/store.rs` | Atomic JSON files with a `.bak` of the previous version |
+| `src-tauri/src/shared/`, `src/SharedDialogs.tsx` | Shared folders: encryption, merging, and reading and replacing the file |
+| `src-tauri/src/web_proxy.rs` | The way through a jump host for web pages |
 | `src-tauri/src/onepassword.rs` | Calls to the `op` CLI |
 | `src-tauri/src/bitwarden.rs` | Calls to the `bw` CLI, and its session key |
 | `src-tauri/src/ssh_agent.rs` | Lists keys in the SSH agent of 1Password or Bitwarden and signs in with them |
@@ -197,4 +213,3 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 ## Roadmap
 
 - **Web pages through jump hosts on macOS.**
-- **Encrypted shared files.**

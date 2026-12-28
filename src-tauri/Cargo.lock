@@ -1758,7 +1758,9 @@ name = "gangway-remote"
 version = "0.2.0"
 dependencies = [
  "aes",
+ "aes-gcm",
  "arboard",
+ "argon2",
  "clipboard-win",
  "des",
  "flate2",

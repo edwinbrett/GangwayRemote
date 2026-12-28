@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type Kind = "folder" | "rdp" | "ssh" | "telnet" | "vnc" | "serial" | "web" | "powershell" | "hyperv" | "services" | "events";
 export type CredentialMode = "inherit" | "prompt" | "onepassword" | "bitwarden";
@@ -156,8 +157,52 @@ export const newNode = (kind: Kind, parentId: string | null): Node => ({
   serial: { baud: 9600, dataBits: 8, parity: "none", stopBits: 1, flow: "none" },
 });
 
-export const loadDocument = () => invoke<Document>("load_document");
-export const saveDocument = (document: Document) => invoke<void>("save_document", { document });
+/** Two people changed the same fields of something. */
+export interface Clash {
+  key: string;
+  id: string;
+  task: boolean;
+  fields: string[];
+  mine: Record<string, unknown>;
+  theirs: Record<string, unknown>;
+  /** Who made the other change. */
+  change: { by: string; at: number } | null;
+}
+/** A folder that a team shares through an encrypted file. Its id is the folder's. */
+export interface SharedFile {
+  id: string;
+  name: string;
+  path: string;
+  /** Where its password is kept, or empty to ask. */
+  passwordRef: string;
+  locked: boolean;
+  newPassword: boolean;
+  problem: string | null;
+  /** Has changes that aren't in the file yet. */
+  unsent: boolean;
+  clashes: Clash[];
+}
+/** This computer's own connections together with those in shared folders that are unlocked. */
+export interface Library {
+  /** Higher is newer. */
+  serial: number;
+  document: Document;
+  shared: SharedFile[];
+}
+export const loadLibrary = () => invoke<Library>("load_library");
+/** `before` is what the change was made to. */
+export const saveLibrary = (before: Document, after: Document) => invoke<Library>("save_library", { before, after });
+export const onLibrary = (listener: (library: Library) => void) => listen<Library>("library", (event) => listener(event.payload));
+export const sharedCreate = (path: string, password: string, passwordRef: string, node: Node) => invoke<Library>("shared_create", { path, password, passwordRef, node });
+export const sharedOpen = (path: string, password: string, passwordRef: string) => invoke<Library>("shared_open", { path, password, passwordRef });
+/** Without a password, it is read from where it is kept. */
+export const sharedUnlock = (id: string, password: string | null) => invoke<Library>("shared_unlock", { id, password });
+export const sharedSettings = (id: string, path: string, passwordRef: string) => invoke<Library>("shared_settings", { id, path, passwordRef });
+export const sharedPassword = (id: string, password: string) => invoke<Library>("shared_password", { id, password });
+export const sharedRemove = (id: string) => invoke<Library>("shared_remove", { id });
+export const sharedResolve = (id: string, key: string, mine: boolean) => invoke<Library>("shared_resolve", { id, key, mine });
+/** Null if nothing was chosen. The name is for a new file. */
+export const pickShared = (name: string | null) => invoke<string | null>("pick_shared", { name });
 
 /** What is saved now, for windows that don't hold it themselves. */
 export const currentDocument = () => invoke<Document>("current_document");

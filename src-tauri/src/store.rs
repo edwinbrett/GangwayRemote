@@ -48,6 +48,10 @@ impl Store {
         Ok(Self { dir })
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// `None` if the file doesn't exist. A damaged file is an error, never silently replaced.
     pub fn load<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, String> {
         let path = self.dir.join(name);

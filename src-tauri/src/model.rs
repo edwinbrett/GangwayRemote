@@ -262,7 +262,7 @@ impl Document {
     }
 
     /// What this goes through next, by its own setting or that of the nearest folder with one.
-    fn jump(&self, node: &Node) -> Result<Option<&Node>, String> {
+    pub fn jump(&self, node: &Node) -> Result<Option<&Node>, String> {
         let mut seen = HashSet::new();
         let mut inherited = false;
         let mut current = Some(node);

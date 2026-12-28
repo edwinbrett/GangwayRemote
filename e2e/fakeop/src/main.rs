@@ -12,6 +12,9 @@ fn main() {
         ),
         ["read", "--no-newline", "op://Servers/Test box/username"] => print!("user"),
         ["read", "--no-newline", "op://Servers/Test box/password"] => print!("pass"),
+        ["read", "--no-newline", "op://Servers/Team/password"] => {
+            print!("another staple entirely")
+        }
         other => {
             eprintln!("[ERROR] unexpected arguments: {other:?}");
             std::process::exit(1);

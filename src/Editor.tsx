@@ -3,6 +3,7 @@ import * as api from "./api";
 import { folderJump } from "./jump";
 import { Dialog } from "./PromptDialog";
 import { shortAddress, webAddress } from "./quick";
+import { homeOf } from "./shared";
 
 const KIND_LABEL: Record<api.Kind, string> = { folder: "Folder", rdp: "RDP", ssh: "SSH", telnet: "Telnet", vnc: "VNC", serial: "Serial", web: "Web", powershell: "PowerShell", hyperv: "Hyper-V", services: "Services", events: "Events" };
 
@@ -21,9 +22,11 @@ function folderChoices(nodes: api.Node[], self: string) {
   return nodes.filter((n) => n.kind === "folder" && !inside(n.id));
 }
 
-export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
+export function Editor({ node, nodes, shared, folderPath, isNew, onSave, onClose }: {
   node: api.Node;
   nodes: api.Node[];
+  /** Ids of the folders that are shared with others. */
+  shared: Set<string>;
   /** A node's name, with the folders it is in. */
   folderPath: (node: api.Node) => string;
   isNew: boolean;
@@ -52,8 +55,10 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
   const isManaged = api.isManaged(draft.kind);
   const showKey = draft.kind === "ssh" || isFolder;
   const inherited = folderJump(nodes, draft);
+  const home = shared.has(draft.id) ? draft.id : homeOf(nodes, shared, draft.parentId);
   const servers = nodes
-    .filter((n) => n.kind === "ssh" && n.id !== draft.id)
+    // Others can't use a jump host that isn't in the same shared folder.
+    .filter((n) => n.kind === "ssh" && n.id !== draft.id && homeOf(nodes, shared, n.id) === home)
     .map((n) => ({ id: n.id, path: folderPath(n) }))
     .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
   const showDomain = draft.kind === "rdp" || isManaged || isFolder;
@@ -120,7 +125,7 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
           Name
           <input required={isFolder} autoFocus={isFolder} placeholder={isFolder ? "" : isWeb ? shortAddress(draft.host) : draft.host} value={draft.name} onChange={(e) => set({ name: e.target.value })} />
         </label>
-        <label className="grow">
+        {!shared.has(draft.id) && <label className="grow">
           Folder
           <select value={draft.parentId ?? ""} onChange={(e) => set({ parentId: e.target.value || null })}>
             <option value="">Top level</option>
@@ -130,8 +135,10 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
               </option>
             ))}
           </select>
-        </label>
+        </label>}
       </div>
+
+      {home && !shared.has(draft.id) && homeOf(nodes, shared, node.parentId) !== home && <p className="muted">Everyone who shares that folder will see this, notes included.</p>}
 
       {!isSerial && <label>
         Jump host
@@ -395,7 +402,7 @@ function AgentKeyChoice({ app, credential, onChange }: { app: api.Manager; crede
 /** More than this is quicker to find by typing. */
 const MOST_ITEMS = 200;
 
-function BitwardenPicker({ onPick }: { onPick: (change: Partial<api.Credential>) => void }) {
+export function BitwardenPicker({ onPick }: { onPick: (change: Partial<api.Credential>) => void }) {
   const [items, setItems] = useState<api.BitwardenItem[] | null>(null);
   const [locked, setLocked] = useState(false);
   const [password, setPassword] = useState("");
@@ -478,7 +485,7 @@ function BitwardenPicker({ onPick }: { onPick: (change: Partial<api.Credential>)
   );
 }
 
-function OnePasswordPicker({ onPick }: { onPick: (change: Partial<api.Credential>) => void }) {
+export function OnePasswordPicker({ onPick }: { onPick: (change: Partial<api.Credential>) => void }) {
   const [vaults, setVaults] = useState<api.OpEntry[] | null>(null);
   const [vault, setVault] = useState("");
   const [items, setItems] = useState<api.OpItem[]>([]);

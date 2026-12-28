@@ -57,6 +57,10 @@ aside { display: flex; flex-direction: column; min-height: 0; background: var(--
 .node.folder .kind { width: 12px; font-size: 12px; }
 .node .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.node .mark { flex: none; margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
+.node .mark[data-problem="true"] { color: var(--broadcast); }
+.clash { margin: 0 10px 8px; border-color: var(--broadcast); text-align: left; }
+
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .detached { height: 100%; }
 .workspace { position: relative; flex: 1; min-height: 0; overflow: hidden; }
@@ -201,6 +205,14 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 .segments legend { padding: 0 0 4px; }
 .segments label, dialog label.check { flex-direction: row; align-items: center; gap: 6px; }
 .fingerprint { padding: 8px; border-radius: 5px; background: var(--panel); overflow-wrap: anywhere; user-select: text; }
+.row.path { align-items: flex-end; }
+.reference { overflow-wrap: anywhere; }
+.clashes { display: flex; flex-direction: column; gap: 14px; max-height: 50vh; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.clashes li { padding: 10px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.clashes dl { margin: 6px 0 10px; }
+.clashes dt { font-weight: 600; }
+.clashes dd { margin: 0; white-space: pre-wrap; }
+.clashes dd .muted { display: inline-block; width: 46px; }
 .found { max-height: 220px; margin: 0; padding: 4px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; list-style: none; }
 .found li { display: flex; gap: 8px; padding: 3px 6px; }
 .found .kind { flex: none; width: 27px; padding-top: 2px; font-size: 10px; font-weight: 600; color: var(--muted); }
