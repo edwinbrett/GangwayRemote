@@ -39,6 +39,41 @@ export async function testManage({ check, until, sleep, js, text, press, button,
     check("PowerShell: opens on this computer without asking, and typing round-trips", (await dialog()) === "");
     check("PowerShell: offers Tasks", (await js(`[...document.querySelectorAll(".tools button")].map((b) => b.textContent).join()`)).includes("Tasks"));
     await shot("39-powershell");
+    // Both arrows move the cursor, in terminals and in fields.
+    const left = () => press("ArrowLeft", "ArrowLeft", 37);
+    const right = () => press("ArrowRight", "ArrowRight", 39);
+    const spell = async () => {
+      await text("wz");
+      await left();
+      await text("x");
+      await left();
+      await right();
+      await text("y");
+    };
+    await text("'");
+    await spell();
+    await press("End", "End", 35);
+    await text("'.ToUpper()");
+    await enter();
+    await until("arrows", async () => (await screen()).includes("WXYZ"), 8000).catch(() => {});
+    check("Arrows: left and right move the cursor in a terminal", (await screen()).includes("WXYZ"));
+    const field = async (selector) => {
+      await js(`document.querySelector(${JSON.stringify(selector)}).select()`);
+      await spell();
+      return js("document.activeElement.value");
+    };
+    const typed = await field('input[placeholder^="Search"]');
+    check("Arrows: and in the search box", typed === "wxyz", typed);
+    await press("Escape", "Escape", 27);
+    await js(`(() => { const i = document.querySelector('input[placeholder^="Search"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ""); i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+    await js(`document.getElementById("node-pslocal").click()`);
+    await js(`[...document.querySelectorAll(".actions button")].find((b) => b.textContent === "Edit").click()`);
+    await until("editor", async () => (await dialog()).includes("Edit connection"));
+    const edited = await field("dialog input[required]");
+    check("Arrows: and in the editor", edited === "wxyz", edited);
+    await button("Cancel");
+    await js(`document.querySelector(".session:not([hidden]) .xterm-helper-textarea").focus()`);
+
     await text("exit");
     await enter();
     await until("end", async () => (await notice()).includes("Session ended."));
