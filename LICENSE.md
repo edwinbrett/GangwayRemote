@@ -1,4 +1,4 @@
-Required Notice: Copyright 2026 Edwin Brett (https://github.com/edwinbrett/GangwayRemote)
+Required Notice: Copyright 2026 Brett Enterprises Inc. (https://github.com/edwinbrett/GangwayRemote)
 
 # PolyForm Noncommercial License 1.0.0
 
