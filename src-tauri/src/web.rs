@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 use crate::{
     model::{CredentialMode, Node},
     session::{Link, SessionEvent, SessionIo},
+    web_proxy::{self, Lease},
 };
 
 /// Where cookies and other data of web pages are kept.
@@ -94,6 +95,8 @@ struct Page {
     view: WebView,
     /// Has to live as long as the view.
     _context: WebContext,
+    /// The jump host it goes through.
+    _lease: Option<Lease>,
     window: RefCell<String>,
     events: Events,
     fills: bool,
@@ -145,6 +148,7 @@ fn may_fill(saved: &Url, current: &Url) -> bool {
 fn build(
     window: &WebviewWindow,
     profile: PathBuf,
+    lease: Option<Lease>,
     url: &Url,
     place: Place,
     fills: bool,
@@ -197,7 +201,24 @@ fn build(
     let builder = {
         use wry::WebViewBuilderExtWindows;
         // The usual arguments would turn off SmartScreen as well.
-        builder.with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI")
+        let mut arguments = String::from("--disable-features=msWebOOUI,msPdfOOUI");
+        if let Some(lease) = &lease {
+            // Browsers go around proxies to reach `localhost`, which here is the jump host. The
+            // last one is about video calls, which would go around them too.
+            arguments += &format!(
+                " --proxy-server=socks5://127.0.0.1:{} --proxy-bypass-list=<-loopback> --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                lease.port()
+            );
+        }
+        builder.with_additional_browser_args(arguments)
+    };
+    #[cfg(not(windows))]
+    let builder = match &lease {
+        Some(lease) => builder.with_proxy_config(wry::ProxyConfig::Socks5(wry::ProxyEndpoint {
+            host: "127.0.0.1".into(),
+            port: lease.port().to_string(),
+        })),
+        None => builder,
     };
     let view = builder
         .build_as_child(window)
@@ -205,30 +226,34 @@ fn build(
     Ok(Page {
         view,
         _context: context,
+        _lease: lease,
         window: RefCell::new(window.label().into()),
         events,
         fills,
     })
 }
 
+/// For questions and messages about a page that is opening or being filled in.
+fn session_io(app: &AppHandle, id: &str, events: Channel<SessionEvent>) -> SessionIo {
+    let nothing: Channel<InvokeResponseBody> = Channel::new(|_| Ok(()));
+    let link = Arc::new(Mutex::new(Link::new((events, nothing))));
+    SessionIo::new(id.into(), app.clone(), link)
+}
+
 /// Async because creating a view from a synchronous command deadlocks on Windows.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Each one is a named argument in the UI's call.
 pub async fn web_open(
     app: AppHandle,
     window: WebviewWindow,
     session_id: String,
     node_id: String,
     quick: Option<Node>,
-    place: Place,
+    mut place: Place,
     events: Channel<WebEvent>,
+    session: Channel<SessionEvent>,
 ) -> Result<Opened, String> {
     let (node, credential, jumps) = crate::find_node(&app, &node_id, quick)?;
-    if let Some((jump, _)) = jumps.last() {
-        return Err(format!(
-            "Web pages can't go through a jump host yet, and this one is set to use \"{}\". Set its jump host to none to open it directly, or add a tunnel to it in an SSH connection.",
-            jump.name
-        ));
-    }
     let url = address(&node.host)?;
     let fills = matches!(
         credential.mode,
@@ -238,9 +263,25 @@ pub async fn web_open(
         url: url.to_string(),
         fills,
     };
-    let profile = app.state::<Profile>().0.clone();
+    let mut profile = app.state::<Profile>().0.clone();
+    let lease = if jumps.is_empty() {
+        None
+    } else if cfg!(target_os = "macos") {
+        // The browser there would ignore it, and go around the jump host.
+        return Err("Web pages can't go through a jump host on macOS yet.".into());
+    } else {
+        let host = url.host_str().unwrap_or_default();
+        let host = host.trim_matches(['[', ']']);
+        let port = url.port_or_known_default().unwrap_or(443);
+        let io = session_io(&app, &session_id, session);
+        let lease = web_proxy::enter(jumps, host, port, io).await?;
+        profile.set_file_name(format!("web-{}", lease.name()));
+        // The tab may have moved or closed since. The UI shows the page when it knows of it.
+        place.visible = false;
+        Some(lease)
+    };
     on_main(&app, move || {
-        let page = build(&window, profile, &url, place, fills, events)?;
+        let page = build(&window, profile, lease, &url, place, fills, events)?;
         PAGES.with_borrow_mut(|pages| pages.insert(session_id, Rc::new(page)));
         Ok(opened)
     })
@@ -334,9 +375,7 @@ pub async fn web_fill(
     let gone = "The page is closed.";
     check(on_main(&app, at).await?.ok_or(gone)?)?;
 
-    let nothing: Channel<InvokeResponseBody> = Channel::new(|_| Ok(()));
-    let link = Arc::new(Mutex::new(Link::new((events, nothing))));
-    let io = SessionIo::new(id.clone(), app.clone(), link);
+    let io = session_io(&app, &id, events);
     let credentials = crate::resolve_credentials(credential, node.name, false, &io).await?;
 
     let (tx, rx) = oneshot::channel();

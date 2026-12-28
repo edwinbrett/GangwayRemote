@@ -454,7 +454,8 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
               onHandle={(handle) => (handle ? handles.current.set(tab.id, handle) : handles.current.delete(tab.id))}
               onState={(next) => change((old) => ({ ...old, tabs: old.tabs.map((t) => (t.id === tab.id ? { ...t, state: next } : t)) }))}
               onOpen={(url) => {
-                const node = api.newNode("web", null);
+                // It goes the same way as the page it is from.
+                const node = { ...api.newNode("web", tab.node.parentId), jump: tab.node.jump };
                 open({ ...node, name: shortAddress(url), host: url, credential: { ...node.credential, mode: "prompt" }, quick: true });
               }}
             />

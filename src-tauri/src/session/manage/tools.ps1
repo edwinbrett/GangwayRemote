@@ -155,6 +155,7 @@ while ($null -ne ($line = $reader.ReadLine())) {
     $asked = $line | ConvertFrom-Json
     try {
         if ($asked.action -eq 'console') {
+            if ($target.tunnel) { throw "Windows' own viewer can't go through a jump host." }
             # Windows' own viewer. The name comes from the other computer, and only the id counts.
             $name = "$($asked.value)" -replace '["\\]', ''
             Start-Process "$env:windir\System32\vmconnect.exe" -ArgumentList $target.host, "`"$name`"", '-G', ([guid]$asked.id)

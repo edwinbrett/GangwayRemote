@@ -7,6 +7,7 @@ mod ssh_agent;
 mod store;
 mod trust;
 mod web;
+mod web_proxy;
 mod windows;
 
 use std::{
@@ -207,43 +208,45 @@ async fn resolve_credentials(
 const RESET_TERMINAL: &[u8] =
     b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[!p\r\n";
 
-/// Runs a session until it ends, connecting again if the connection drops.
-async fn run_session(
-    node: Node,
-    credential: CredentialConfig,
-    // SSH connections to go through, nearest to this computer first.
-    jumps: Vec<(Node, CredentialConfig)>,
-    mut screen: Screen,
-    io: &SessionIo,
-    commands: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
-) -> Result<(), String> {
-    if node.kind.is_managed() {
-        if let Some((jump, _)) = jumps.last() {
-            return Err(format!(
-                "Managing a Windows computer can't go through a jump host yet, and this one is set to use \"{}\". Set its jump host to none to connect directly.",
-                jump.name
-            ));
-        }
-    }
-    let mut route = Route {
-        host: node.host.trim().into(),
-        port: node.effective_port(),
-        hops: Vec::new(),
-    };
+async fn resolve_hops(jumps: Vec<SignIn>, io: &SessionIo) -> Result<Vec<Hop>, String> {
+    let mut hops = Vec::new();
     for (jump, credential) in jumps {
+        if jump.host.trim().is_empty() {
+            return Err(format!("The jump host \"{}\" has no host name.", jump.name));
+        }
         let name = format!("{} (jump host)", jump.name);
-        route.hops.push(Hop {
+        hops.push(Hop {
             credentials: resolve_credentials(credential, name, true, io).await?,
             host: jump.host.trim().into(),
             port: jump.effective_port(),
             name: jump.name,
         });
     }
+    Ok(hops)
+}
+
+/// Runs a session until it ends, connecting again if the connection drops.
+async fn run_session(
+    node: Node,
+    credential: CredentialConfig,
+    // SSH connections to go through, nearest to this computer first.
+    jumps: Vec<SignIn>,
+    mut screen: Screen,
+    io: &SessionIo,
+    commands: &mut tokio::sync::mpsc::UnboundedReceiver<SessionCommand>,
+) -> Result<(), String> {
+    let mut route = Route {
+        host: node.host.trim().into(),
+        port: node.effective_port(),
+        hops: resolve_hops(jumps, io).await?,
+    };
+    let jumped = !route.hops.is_empty();
+    let managed = node.kind.is_managed();
     let mut credentials = match node.kind {
         NodeKind::Folder => return Err("Folders can't be opened.".into()),
         NodeKind::Web => return Err("Web pages have no session.".into()),
         NodeKind::Telnet | NodeKind::Serial => None,
-        kind if kind.is_managed() && session::manage::Target::is_local(node.host.trim()) => None,
+        _ if managed && session::manage::Target::is_local(node.host.trim(), jumped) => None,
         _ => {
             let name = if node.name.is_empty() {
                 &node.host
@@ -251,28 +254,24 @@ async fn run_session(
                 &node.name
             };
             // Most VNC servers have a password and no users. Windows computers can be managed with
-            // the account that is signed in here.
-            let named = matches!(node.kind, NodeKind::Ssh | NodeKind::Rdp);
+            // the account that is signed in here, but not through a jump host.
+            let named = matches!(node.kind, NodeKind::Ssh | NodeKind::Rdp) || managed && jumped;
             Some(resolve_credentials(credential, name.clone(), named, io).await?)
         }
     };
-    let target = if node.kind.is_managed() {
+    let mut target = if managed {
         let (host, port) = (node.host.trim(), node.effective_port());
         let credentials = credentials.take();
-        Some(session::manage::Target::new(node.kind, host, port, credentials, io).await?)
+        Some(session::manage::Target::new(node.kind, host, port, jumped, credentials, io).await?)
     } else {
         None
     };
     let mut policy = retry::Policy::default();
     loop {
         let result = match &mut credentials {
-            _ if target.is_some() && node.kind == NodeKind::PowerShell => {
-                let target = target.as_ref().expect("checked");
-                session::manage::shell(target, &mut screen, io, commands).await
-            }
             _ if target.is_some() => {
-                let target = target.as_ref().expect("checked");
-                session::manage::tools(target, io, commands).await
+                let target = target.as_mut().expect("checked");
+                session::manage::run(target, &mut route, &mut screen, io, commands).await
             }
             None if node.kind == NodeKind::Serial => {
                 session::serial::run(node.host.trim(), &node.serial, io, commands).await
@@ -361,9 +360,6 @@ async fn open_session(
     let (node, credential, jumps) = find_node(&app, &node_id, quick)?;
     if node.host.trim().is_empty() {
         return Err("This connection has no host name.".into());
-    }
-    if let Some((jump, _)) = jumps.iter().find(|(n, _)| n.host.trim().is_empty()) {
-        return Err(format!("The jump host \"{}\" has no host name.", jump.name));
     }
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

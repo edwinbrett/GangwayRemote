@@ -53,7 +53,7 @@ Type an address in the search box to connect without saving: `server`, `user@ser
 
 ## Jump hosts
 
-To reach a server through another one, set **Jump host** in its connection to an SSH connection you have saved. Set it on a folder to use it for everything inside. RDP, VNC and Telnet work too, and a jump host can have a jump host of its own. Each one signs in with its own saved credentials, so the servers behind it never see them, and it only passes on what is already encrypted, except for Telnet and most VNC.
+To reach a server through another one, set **Jump host** in its connection to an SSH connection you have saved. Set it on a folder to use it for everything inside. RDP, VNC, Telnet, web pages and managing Windows computers work too, and a jump host can have a jump host of its own. Each one signs in with its own saved credentials, so the servers behind it never see them, and it only passes on what is already encrypted, except for Telnet, most VNC and pages at `http://`.
 
 The jump host's SSH server has to allow TCP forwarding. Host names are looked up from the jump host, not from this computer. A server's identity is remembered together with the way it was reached, so you are asked to trust it again after setting or changing its jump host.
 
@@ -95,7 +95,9 @@ If the connection or its folder uses 1Password or Bitwarden, **Fill sign-in** pu
 
 Pages can't use this app's functions or see its data. They share cookies with each other, as in a browser, and stay signed in after a restart. To remove all of that, close the app and delete the `web` folder in `%LOCALAPPDATA%\app.gangwayremote.desktop`. For a device with a certificate of its own, the browser's warning is shown, and lets you go on.
 
-A page is hidden for a moment while a menu or dialog lies over it. Pages can't go through a jump host yet: set it to none for that connection, or add a tunnel to the page in an SSH connection and open `localhost` with that port.
+A page is hidden for a moment while a menu or dialog lies over it.
+
+Behind a jump host, a page and everything it loads comes from there, and `localhost` means the jump host. So do the browser's own requests, such as asking Microsoft whether a site is known to be dangerous. Each jump host has its own cookies, in folders beside `web` whose names start with `web-`, because the same address behind another one can be a different device. Only this app's browser can use the way through, and only while a page is open.
 
 ## Managing Windows computers
 
@@ -108,7 +110,9 @@ Four types of connection use Windows PowerShell, and work only from Windows:
 
 Enter `localhost` for this computer. It is managed as you, so changing services or using Hyper-V there takes running Gangway Remote as administrator, or for Hyper-V being in the group Hyper-V Administrators. Most event logs can be read as you are, but not Security.
 
-Other computers need Windows Remote Management, which is on by default on Windows Server and turned on elsewhere with `Enable-PSRemoting`. Leave the user name empty to sign in with your own Windows account. Without a domain in common, Windows refuses to sign in unless the computer answers over HTTPS (enter port 5986) or is on this computer's list of trusted hosts; the message then says how to add it. Only add computers on networks you trust, since Windows can't check that they are who they say. These connections can't go through a jump host yet.
+Other computers need Windows Remote Management, which is on by default on Windows Server and turned on elsewhere with `Enable-PSRemoting`. Leave the user name empty to sign in with your own Windows account. Without a domain in common, Windows refuses to sign in unless the computer answers over HTTPS (enter port 5986) or is on this computer's list of trusted hosts; the message then says how to add it. Only add computers on networks you trust, since Windows can't check that they are who they say.
+
+Through a jump host, a user name is needed, and nothing has to be added to the trusted hosts. Windows signs in without Kerberos there. With port 5986 it still checks that the computer's certificate comes from an authority this PC trusts, but not that it is made out to that computer. Hyper-V's **Console** can't go through a jump host.
 
 ## Tunnels
 
@@ -192,6 +196,5 @@ The icon's drawings are in `src-tauri/icons/source`: a detailed one, and simpler
 
 ## Roadmap
 
-- **Web pages through jump hosts.**
-- **Management through jump hosts.**
+- **Web pages through jump hosts on macOS.**
 - **Encrypted shared files.**

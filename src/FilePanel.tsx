@@ -80,7 +80,8 @@ export function FilePanel({ session, connected, visible, path, onPath, transfers
       if (choose !== undefined || next.path !== listing?.path) pick(choose !== undefined && names.has(choose) ? [choose] : []);
       else setSelected((old) => new Set([...old].filter((n) => names.has(n))));
       setListing(next);
-      setTyped(next.path);
+      // Refreshing leaves alone what is being typed.
+      if (to !== listing?.path) setTyped(next.path);
       setError(null);
       onPath(next.path);
     } catch (e) {

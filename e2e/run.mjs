@@ -198,6 +198,10 @@ const slowLink = () => net.createServer((client) => {
   for (const [a, b] of [[client, upstream], [upstream, client]]) a.on("error", () => {}), a.on("close", () => b.destroy());
 }).listen(3490, "127.0.0.1");
 
+/** Accepts a server if this step is the first to meet it. */
+const trustIfAsked = async () => {
+  if ((await dialog()).includes("Trust this server?")) await button("Trust and connect");
+};
 /** A link to one of the servers that can be cut and restored. */
 const unsteadyLink = async (port, target) => {
   const sockets = new Set();
@@ -917,15 +921,17 @@ try {
 
   await step("manage", () =>
     testManage({
-      check, until, sleep, js, text, press, button, dialog, screen, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow,
+      check, until, sleep, js, text, press, button, dialog, screen, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow, unsteadyLink, trustIfAsked,
       use: (socket) => (ws = socket),
+      logged: (from) => log.slice(from),
       logFile: path.join(out, "manage.log"),
     }));
 
   await step("web", () =>
     testWeb({
-      check, until, sleep, js, text, press, click, button, dialog, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow, targets,
+      check, until, sleep, js, text, press, click, button, dialog, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow, targets, unsteadyLink, trustIfAsked,
       use: (socket) => (ws = socket),
+      logged: (from) => log.slice(from),
       documentFile: path.join(dataDir, "connections.json"),
     }));
 

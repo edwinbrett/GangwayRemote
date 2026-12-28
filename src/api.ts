@@ -288,8 +288,8 @@ const channel = <T>(onMessage: (message: T) => void) => {
   return made;
 };
 const which = (node: Node) => ({ nodeId: node.id, quick: node.quick ? node : null });
-export const webOpen = (sessionId: string, node: Node, place: WebPlace, onEvent: (event: WebEvent) => void) =>
-  invoke<OpenedPage>("web_open", { sessionId, ...which(node), place, events: channel(onEvent) });
+export const webOpen = (sessionId: string, node: Node, place: WebPlace, onEvent: (event: WebEvent) => void, onSession: OnEvent) =>
+  invoke<OpenedPage>("web_open", { sessionId, ...which(node), place, events: channel(onEvent), session: channel(onSession) });
 /** Null if the page is gone. */
 export const webAttach = (id: string, onEvent: (event: WebEvent) => void) => invoke<OpenedPage | null>("web_attach", { id, events: channel(onEvent) });
 export const webPlace = (id: string, place: WebPlace) => invoke("web_place", { id, place });

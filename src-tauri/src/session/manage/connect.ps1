@@ -10,6 +10,12 @@ function Connect-Target($target) {
         ErrorAction   = 'Stop'
     }
     if ($target.port -ne 5985) { $options.Port = $target.port }
+    if ($target.tunnel) {
+        # Through a jump host. The certificate is for the computer's own name, not for this one.
+        $options.ComputerName = 'localhost'
+        $options.Port = $target.tunnel
+        $options.SessionOption.SkipCNCheck = $true
+    }
     if ($target.port -eq 5986) { $options.UseSSL = $true }
     if ($target.username) {
         $secret = New-Object Security.SecureString

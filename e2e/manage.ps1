@@ -9,6 +9,12 @@ function New-PSSession {
     if ($ComputerName -like '127.*') { return Microsoft.PowerShell.Core\New-PSSession @PSBoundParameters }
     $password = if ($Credential) { $Credential.GetNetworkCredential().Password }
     Write-Log "connect $ComputerName port=$Port ssl=$UseSSL user=$($Credential.UserName) password=$($password -eq 'pass')"
+    # The way through a jump host.
+    if ($ComputerName -eq 'localhost') {
+        $client = New-Object Net.WebClient
+        $client.Proxy = $null
+        Write-Log "reached $($client.DownloadString("http://localhost:$Port/")) name=$(-not $SessionOption.SkipCNCheck)"
+    }
     if ($Credential -and $password -ne 'pass') {
         throw (New-Object Management.Automation.ErrorRecord (New-Object Exception 'Access is denied.'), 'LogonFailure', 'OpenError', $null)
     }

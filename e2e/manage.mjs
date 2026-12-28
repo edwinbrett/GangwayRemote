@@ -1,5 +1,6 @@
 // PowerShell, services, Hyper-V and events. Other computers are stand-ins from manage.ps1, and this one is real. Used by run.mjs.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
 
 const none = { mode: "inherit", username: "", domain: "", passwordRef: "", privateKey: "" };
 const op = { mode: "onepassword", username: "op://Servers/Test box/username", domain: "CORP", passwordRef: "op://Servers/Test box/password", privateKey: "" };
@@ -14,10 +15,12 @@ export const MANAGE_NODES = [
   node("hvremote", "Remote machines", "hyperv", "hv1", none),
   node("evtlocal", "My events", "events", "localhost", none),
   node("evtremote", "Remote events", "events", "srv1", none),
-  node("svcjump", "Services behind the bastion", "services", "srv1", none, { parentId: "site" }),
+  node("svcjump", "Services behind the bastion", "services", "intranet.test", none, { parentId: "site", port: 8473 }),
+  node("hvjump", "Machines behind the bastion", "hyperv", "intranet.test", none, { parentId: "site", port: 8473 }),
+  node("psjump", "Shell behind the bastion", "powershell", "intranet.test", none, { parentId: "site", port: 9 }),
 ];
 
-export async function testManage({ check, until, sleep, js, text, press, button, dialog, screen, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow, use, logFile }) {
+export async function testManage({ check, until, sleep, js, text, press, button, dialog, screen, notice, shot, openNode, choose, tabNames, newWindow, closeWindow, mainWindow, use, logFile, logged, unsteadyLink, trustIfAsked }) {
   const log = () => (existsSync(logFile) ? readFileSync(logFile, "utf8") : "");
   const enter = () => press("Enter", "Enter", 13);
   const closeTab = () => js(`document.querySelector('.tab[data-active="true"] .close').click()`);
@@ -227,15 +230,57 @@ export async function testManage({ check, until, sleep, js, text, press, button,
     check("Events: the filter looks through the text", true);
     await closeTab();
 
-    await openNode("svcjump");
-    await until("reason", async () => (await notice()).includes("can't go through a jump host yet"));
-    check("Services: says that a jump host can't be used", true);
-    await closeTab();
+    // Through a jump host, to a page that stands in for Windows' remote management.
+    const inside = http.createServer((_, response) => response.setHeader("connection", "close").end("inside"));
+    await new Promise((done) => inside.listen(8473, "127.0.0.1", done));
+    const link = await unsteadyLink(2622, 2222);
+    const signIn = async (name) => {
+      await until("password", async () => (await trustIfAsked(), (await dialog()).includes("Sign in: " + name) && (await dialog()).includes("Password for user")));
+      await text("pass");
+      await enter();
+    };
+    try {
+      let from = logged(0).length;
+      await openNode("svcjump");
+      await signIn("Services behind the bastion");
+      await until("services", async () => (await trustIfAsked(), (await row("spool")).includes("Print queue")), 20000);
+      const line = log().split("\n").filter((l) => l.startsWith("connect localhost")).at(-1);
+      check("Services: go through the folder's jump host, and sign in at the far end", logged(from).includes("ssh forward intranet.test:8473") && log().includes("reached inside name=False") && /port=\d+ ssl=False user=user password=True/.test(line), line);
+      const connects = () => (log().match(/^connect localhost/gm) ?? []).length;
+      const once = connects();
+      await link.down();
+      await until("notice", async () => (await notice()).includes("Reconnecting"));
+      const lost = (await notice()).split("\n")[0];
+      await link.up();
+      await until("services again", async () => (await notice()) === "" && connects() > once && (await row("spool")).includes("Print queue"), 25000);
+      check("Services: connect again after losing the jump host", (await dialog()) === "", lost);
+      await closeTab();
+
+      await openNode("hvjump");
+      await signIn("Machines behind the bastion");
+      const web01 = "11111111-1111-1111-1111-111111111111";
+      await until("machines", async () => (await row(web01)).includes("web01"), 20000);
+      await pick(web01);
+      await until("console", () => act("Console"));
+      await until("reason", async () => (await warning()).includes("can't go through a jump host"));
+      check("Hyper-V: says that Windows' own viewer can't go through a jump host", true, await warning());
+      await closeTab();
+
+      await openNode("psjump");
+      await signIn("Shell behind the bastion");
+      await until("reason", async () => (await notice()).includes(`"Bastion" couldn't connect to intranet.test:9.`), 20000);
+      check("PowerShell: says why the jump host can't reach a computer", true);
+      await closeTab();
+    } finally {
+      await link.down();
+      inside.closeAllConnections();
+      inside.close();
+    }
 
     await js(`document.getElementById("node-svcremote").click()`);
     await js(`[...document.querySelectorAll(".actions button")].find((b) => b.textContent === "Edit").click()`);
     await until("editor", async () => (await dialog()).includes("Windows Remote Management"));
-    check("Services: the editor asks for a domain, and no jump host or SSH key", (await dialog()).includes("Domain") && !/Jump host|SSH key|clipboard/.test(await dialog()));
+    check("Services: the editor asks for a domain and a jump host, and no SSH key", (await dialog()).includes("Domain") && (await dialog()).includes("Jump host") && !/SSH key|clipboard/.test(await dialog()));
     await shot("42-manage-editor");
     await button("Cancel");
     await sleep(100);

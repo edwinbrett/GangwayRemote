@@ -50,7 +50,6 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
   const isSerial = draft.kind === "serial";
   const isWeb = draft.kind === "web";
   const isManaged = api.isManaged(draft.kind);
-  const noJumps = isWeb || isManaged;
   const showKey = draft.kind === "ssh" || isFolder;
   const inherited = folderJump(nodes, draft);
   const servers = nodes
@@ -134,20 +133,18 @@ export function Editor({ node, nodes, folderPath, isNew, onSave, onClose }: {
         </label>
       </div>
 
-      {/* These can't use one yet, so all there is to choose is to go without the folder's. */}
-      {!isSerial && (!noJumps || inherited || draft.jump) && <label>
+      {!isSerial && <label>
         Jump host
         {/* Without a folder there is nothing to inherit, so both ways to say "none" are the same. */}
         <select value={draft.jump ?? (draft.parentId ? "inherit" : "")} onChange={(e) => set({ jump: e.target.value === "inherit" ? null : e.target.value })}>
           {draft.parentId && <option value="inherit">Same as the folder ({inherited ? inherited.name : "none"})</option>}
           <option value="">None, connect directly</option>
-          {servers.filter((s) => !noJumps || s.id === draft.jump).map((s) => (
+          {servers.map((s) => (
             <option key={s.id} value={s.id}>
               {s.path}
             </option>
           ))}
         </select>
-        {noJumps && draft.jump !== "" && <span className="muted">{`${isWeb ? "Web pages" : "These connections"} can't go through a jump host yet. Choose None to connect directly.`}</span>}
       </label>}
 
       {draft.kind !== "telnet" && !isSerial && (

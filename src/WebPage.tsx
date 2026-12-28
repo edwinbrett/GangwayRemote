@@ -96,12 +96,21 @@ function Page({ node, resume, visible, dragging, focused, onState, onFocus, onHa
           return now.current.onOpen(event.url);
       }
     };
+    // While it signs in to a jump host.
+    const onSession = (event: api.SessionEvent) => {
+      if (event.type === "prompt") {
+        if (disposed) api.answerPrompt(event.id, null);
+        else setPrompts((old) => [...old, { id: event.id, prompt: event.prompt }]);
+      }
+      if (event.type === "status" && !disposed && !now.current.open) setMessage({ text: event.message, bad: false });
+    };
     const start = async () => {
       if (resume?.status.state === "closed") return;
-      const result = resume ? await api.webAttach(session, onEvent) : await api.webOpen(session, node, place(), onEvent);
+      const result = resume ? await api.webAttach(session, onEvent) : await api.webOpen(session, node, place(), onEvent, onSession);
       if (!result) throw "The page closed while it was moving.";
       if (disposed) return;
       now.current.open = true;
+      setMessage(null);
       setOpened(result);
       // One that moved here has probably loaded long ago.
       if (resume) setLoading(false);
@@ -113,6 +122,7 @@ function Page({ node, resume, visible, dragging, focused, onState, onFocus, onHa
       state = "closed";
       failure = String(e);
       if (disposed) return;
+      setMessage(null);
       setError(failure);
       onState("closed");
     });

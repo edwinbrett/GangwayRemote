@@ -69,6 +69,8 @@ impl server::Handler for Ssh {
         }
         println!("ssh forward {host}:{port}");
         self.files.insert(c.id());
+        // Names that only this server knows.
+        let host = if host.ends_with(".test") { "127.0.0.1" } else { host };
         let to = (host.to_owned(), port as u16);
         tokio::spawn(async move {
             match TcpStream::connect(to).await {

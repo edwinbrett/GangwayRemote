@@ -2,15 +2,19 @@
 
 use std::{
     io,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     pin::Pin,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
     time::Duration,
 };
 
 use russh::{client::Handle, ChannelOpenFailure};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::TcpListener,
+    task::JoinSet,
+};
 
 use super::{
     connect_tcp,
@@ -67,18 +71,33 @@ impl Route {
     /// Connects to the server, signing in to the jump hosts on the way. What is typed for that is
     /// kept for connecting again.
     pub async fn open(&mut self, io: &SessionIo) -> Result<Wire, Failure> {
-        let connecting = |place: &Place| io.status(format!("Connecting to {}…", place.host));
+        if self.hops.is_empty() {
+            return self.first(io).await;
+        }
+        let gate = self.gate(io).await?;
+        let server = self.server();
+        connecting(&server, io);
+        Wire::through(gate, &server).await
+    }
+
+    async fn first(&self, io: &SessionIo) -> Result<Wire, Failure> {
         let first = self.stop(0);
-        connecting(&first);
+        connecting(&first, io);
         let stream = connect_tcp(&first.host, first.port).await?;
-        let mut wire = Wire {
+        Ok(Wire {
             address: stream
                 .local_addr()
                 .map_err(|e| Failure::lost(e.to_string()))?,
             stream: Mutex::new(Box::new(stream)),
             jump: None,
-        };
-        for index in 0..self.hops.len() {
+        })
+    }
+
+    /// Signs in to the jump hosts only. There has to be one.
+    pub async fn gate(&mut self, io: &SessionIo) -> Result<Gate, Failure> {
+        let mut wire = self.first(io).await?;
+        let last = self.hops.len() - 1;
+        for index in 0.. {
             let (place, next) = (self.stop(index), self.stop(index + 1));
             let hop = &mut self.hops[index];
             let address = wire.address;
@@ -88,10 +107,88 @@ impl Route {
                     message: format!("Jump host \"{}\": {}", hop.name, f.message),
                     ..f
                 })?;
-            connecting(&next);
-            wire = Wire::through(handle, address, &hop.name, &next).await?;
+            let gate = Gate {
+                handle,
+                address,
+                name: hop.name.clone(),
+            };
+            if index == last {
+                return Ok(gate);
+            }
+            connecting(&next, io);
+            wire = Wire::through(gate, &next).await?;
         }
-        Ok(wire)
+        unreachable!("the last one returns")
+    }
+}
+
+fn connecting(place: &Place, io: &SessionIo) {
+    io.status(format!("Connecting to {}…", place.host));
+}
+
+/// A connection to the last jump host, which can lead to many servers. Dropping it disconnects.
+pub struct Gate {
+    /// In turn owns the connection to the one before it.
+    handle: Handle<Client>,
+    address: SocketAddr,
+    name: String,
+}
+
+impl Gate {
+    pub async fn reach(&self, host: &str, port: u16) -> Result<Box<dyn Stream>, Failure> {
+        let place = format!("{host}:{port}");
+        // Servers log the originator, and are told nothing about this computer.
+        let opening = self
+            .handle
+            .channel_open_direct_tcpip(host, port.into(), "127.0.0.1", 0);
+        let channel = tokio::time::timeout(Duration::from_secs(20), opening)
+            .await
+            .map_err(|_| Failure::lost(format!("{place} didn't respond to \"{}\".", self.name)))?
+            .map_err(|e| refused(e, &self.name, &place))?;
+        Ok(Box::new(channel.into_stream()))
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    /// Waits until the connection to the jump host is lost.
+    pub async fn closed(&self) -> Failure {
+        while !self.is_closed() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        Failure::lost(format!("The connection to \"{}\" was lost.", self.name))
+    }
+
+    /// Opens a port on this computer that leads to one server, until the tasks are dropped.
+    pub async fn forward(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> io::Result<(u16, JoinSet<()>)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let local = listener.local_addr()?.port();
+        let (gate, host) = (self.clone(), host.to_owned());
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            // Dropped along with this, which ends them.
+            let mut connections = JoinSet::new();
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                while connections.try_join_next().is_some() {}
+                let (gate, host) = (gate.clone(), host.clone());
+                connections.spawn(async move {
+                    let _ = stream.set_nodelay(true);
+                    if let Ok(mut there) = gate.reach(&host, port).await {
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut there).await;
+                    }
+                });
+            }
+        });
+        Ok((local, tasks))
     }
 }
 
@@ -103,8 +200,7 @@ pub struct Wire {
     // Before `jump`, so that it closes while there still is a connection to close it on.
     // Never locked: it only makes this `Sync`, which IronRDP asks for.
     stream: Mutex<Box<dyn Stream>>,
-    /// Runs the connection to the last jump host, which in turn owns the one before it.
-    jump: Option<Handle<Client>>,
+    jump: Option<Gate>,
     /// This computer's end of the first connection.
     pub address: SocketAddr,
 }
@@ -114,23 +210,12 @@ impl Wire {
         Pin::new(self.stream.get_mut().unwrap())
     }
 
-    async fn through(
-        jump: Handle<Client>,
-        address: SocketAddr,
-        name: &str,
-        to: &Place,
-    ) -> Result<Self, Failure> {
-        let place = format!("{}:{}", to.host, to.port);
-        // Servers log the originator, and are told nothing about this computer.
-        let opening = jump.channel_open_direct_tcpip(&to.host, to.port.into(), "127.0.0.1", 0);
-        let channel = tokio::time::timeout(Duration::from_secs(20), opening)
-            .await
-            .map_err(|_| Failure::lost(format!("{place} didn't respond to \"{name}\".")))?
-            .map_err(|e| refused(e, name, &place))?;
+    async fn through(jump: Gate, to: &Place) -> Result<Self, Failure> {
+        let stream = jump.reach(&to.host, to.port).await?;
         Ok(Self {
-            stream: Mutex::new(Box::new(channel.into_stream())),
+            stream: Mutex::new(stream),
+            address: jump.address,
             jump: Some(jump),
-            address,
         })
     }
 }
@@ -161,7 +246,7 @@ impl AsyncRead for Wire {
         let result = self.stream().poll_read(cx, buf);
         // Losing the jump host looks like the server hanging up, which wouldn't be retried.
         let ended = matches!(result, Poll::Ready(Ok(()))) && buf.filled().len() == before;
-        if ended && buf.remaining() > 0 && self.jump.as_ref().is_some_and(Handle::is_closed) {
+        if ended && buf.remaining() > 0 && self.jump.as_ref().is_some_and(Gate::is_closed) {
             let message = "the jump host disconnected";
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::ConnectionReset, message)));
         }

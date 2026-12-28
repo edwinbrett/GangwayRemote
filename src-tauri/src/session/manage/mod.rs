@@ -6,13 +6,16 @@ mod console;
 #[cfg(windows)]
 mod run;
 
+use std::sync::Arc;
+
 #[cfg(windows)]
-pub use run::{shell, tools};
+use run::{shell, tools};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use super::{retry::Failure, SessionIo};
+use super::{retry::Failure, route::Route, Screen, SessionCommand, SessionIo};
 use crate::{model::NodeKind, Credentials};
 
 /// The computer to manage, as handed to the scripts.
@@ -22,6 +25,8 @@ pub struct Target {
     kind: NodeKind,
     host: String,
     port: u16,
+    /// The port on this computer that leads there through a jump host, or zero without one.
+    tunnel: u16,
     /// This computer. It needs no connection, and can't be managed as someone else.
     local: bool,
     /// Empty for the account that Windows is signed in with.
@@ -30,7 +35,11 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn is_local(host: &str) -> bool {
+    /// Behind a jump host, "localhost" is the jump host.
+    pub fn is_local(host: &str, jumps: bool) -> bool {
+        if jumps {
+            return false;
+        }
         let named = std::env::var("COMPUTERNAME").unwrap_or_default();
         ["localhost", ".", "127.0.0.1", "::1"].contains(&host.to_lowercase().as_str())
             || host.eq_ignore_ascii_case(&named) && !named.is_empty()
@@ -40,6 +49,7 @@ impl Target {
         kind: NodeKind,
         host: &str,
         port: u16,
+        jumps: bool,
         credentials: Option<Credentials>,
         io: &SessionIo,
     ) -> Result<Self, String> {
@@ -47,7 +57,8 @@ impl Target {
             kind,
             host: host.into(),
             port,
-            local: Self::is_local(host),
+            tunnel: 0,
+            local: Self::is_local(host, jumps),
             username: String::new(),
             password: String::new(),
         };
@@ -66,6 +77,43 @@ impl Target {
             }
         };
         Ok(target)
+    }
+}
+
+/// Runs the tab until it is closed or loses its connection.
+pub async fn run(
+    target: &mut Target,
+    route: &mut Route,
+    screen: &mut Screen,
+    io: &SessionIo,
+    commands: &mut UnboundedReceiver<SessionCommand>,
+) -> Result<(), Failure> {
+    let way = if route.hops.is_empty() {
+        None
+    } else {
+        let gate = Arc::new(route.gate(io).await?);
+        // PowerShell couldn't say why nothing answers.
+        gate.reach(&target.host, target.port).await?;
+        let (port, tasks) = gate
+            .forward(&target.host, target.port)
+            .await
+            .map_err(|e| format!("No port for PowerShell could be opened: {e}"))?;
+        target.tunnel = port;
+        Some((gate, tasks))
+    };
+    let target = &*target;
+    let work = async {
+        match target.kind {
+            NodeKind::PowerShell => shell(target, screen, io, commands).await,
+            _ => tools(target, io, commands).await,
+        }
+    };
+    match way {
+        None => work.await,
+        Some((gate, _tasks)) => tokio::select! {
+            result = work => result,
+            lost = gate.closed() => Err(lost),
+        },
     }
 }
 
@@ -132,8 +180,6 @@ fn failure(line: &str, target: &Target) -> Option<Failure> {
 #[cfg(not(windows))]
 mod run {
     use super::*;
-    use crate::session::{Screen, SessionCommand};
-    use tokio::sync::mpsc::UnboundedReceiver;
 
     const WINDOWS_ONLY: &str = "Managing Windows computers only works from Windows.";
 
@@ -155,7 +201,7 @@ mod run {
     }
 }
 #[cfg(not(windows))]
-pub use run::{shell, tools};
+use run::{shell, tools};
 
 #[cfg(test)]
 mod tests {
@@ -167,6 +213,7 @@ mod tests {
             kind: NodeKind::Services,
             host: "srv'1".into(),
             port: 5985,
+            tunnel: 0,
             local: false,
             username: username.into(),
             password: "hunter2".into(),
@@ -176,9 +223,10 @@ mod tests {
     #[test]
     fn knows_this_computer() {
         for host in ["localhost", "LocalHost", ".", "127.0.0.1", "::1"] {
-            assert!(Target::is_local(host), "{host}");
+            assert!(Target::is_local(host, false), "{host}");
+            assert!(!Target::is_local(host, true), "{host}");
         }
-        assert!(!Target::is_local("srv1") && !Target::is_local(""));
+        assert!(!Target::is_local("srv1", false) && !Target::is_local("", false));
     }
 
     #[test]
