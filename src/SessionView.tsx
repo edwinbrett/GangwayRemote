@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import * as api from "./api";
+import { onAppearance, terminalTheme } from "./appearance";
 import { inputFor, isTyped } from "./broadcast";
 import { EventsPanel } from "./EventsPanel";
 import { FilePanel } from "./FilePanel";
@@ -333,7 +334,7 @@ function startTerminal(element: HTMLElement, id: string, onTyped: (data: string)
     scrollback: 10000,
     // On by default on macOS, where it would get in the way of pasting.
     rightClickSelectsWord: false,
-    theme: { background: "#11161d", foreground: "#dee5ee", cursor: "#5aa2ff", selectionBackground: "#1d4680" },
+    ...terminalTheme(element),
   });
   const fit = new FitAddon();
   const serialize = new SerializeAddon();
@@ -367,6 +368,7 @@ function startTerminal(element: HTMLElement, id: string, onTyped: (data: string)
     terminal.focus();
   });
   const unwatch = watchSize(element, 50, () => fit.fit());
+  const unstyle = onAppearance(() => Object.assign(terminal.options, terminalTheme(element)));
   return {
     size: () => ({ width: terminal.cols, height: terminal.rows, scale: 100 }),
     data: (data) => terminal.write(data, () => api.sessionAck(id, data.length)),
@@ -398,6 +400,7 @@ function startTerminal(element: HTMLElement, id: string, onTyped: (data: string)
     },
     dispose: () => {
       unwatch();
+      unstyle();
       terminal.dispose();
     },
   };

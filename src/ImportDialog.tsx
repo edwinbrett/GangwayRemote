@@ -1,5 +1,6 @@
 import { useState } from "react";
 import * as api from "./api";
+import { KindIcon } from "./KindIcon";
 import { Dialog } from "./PromptDialog";
 
 export interface ReadFile {
@@ -71,7 +72,7 @@ export function ImportDialog({ files, folders, onCancel, onImport }: {
       <ul className="found" tabIndex={0} aria-label="Connections found">
         {connections.map((n) => (
           <li key={n.id}>
-            <span className="kind">{api.badge(n.kind)}</span>
+            <KindIcon kind={n.kind} />
             <span className="name">{n.name}</span>
             <span className="muted">
               {n.host}

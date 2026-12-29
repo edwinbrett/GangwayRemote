@@ -184,6 +184,12 @@ If each person has an account of their own on the servers, right-click the share
 
 Drag a tab to an edge of a session to split the window, onto another tab strip to move it there, or out of the window to give it a window of its own. Right-clicking a tab offers the same. Sessions stay connected throughout. Closing a detached window puts its tabs back in the main one, and closing the main window closes everything.
 
+## Open sessions and appearance
+
+A dot in the list marks connections with an open session, in any window: filled when connected, hollow while connecting and red once it has ended but its tab is still there. Several sessions are counted, and a closed folder shows whether anything inside it is open.
+
+**Appearance** under the gear icon has light and dark, five themes and any highlight color. It can also show connection types as text instead of icons, and give terminals the colors of the app. It applies to all windows, and is only saved on this computer.
+
 ## Build from source
 
 Needs Rust, Node.js and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.

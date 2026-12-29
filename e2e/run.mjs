@@ -15,6 +15,7 @@ import { testVnc, VNC_NODES } from "./vnc.mjs";
 import { testWeb, WEB_NODES } from "./web.mjs";
 import { MANAGE_NODES, testManage } from "./manage.mjs";
 import { testShared } from "./shared.mjs";
+import { testLook } from "./look.mjs";
 
 // Add "bench" as a last argument to only time RDP, or the start of a step's name to only run that.
 const [app, servers, fakeOpDir, out, mode] = process.argv.slice(2);
@@ -667,6 +668,8 @@ try {
     check("Detach: closing that window brings the tab back, still connected", signIns() === before);
   });
 
+  await step("look", () => testLook({ check, until, js, cdp, choose, dialog, button, shot, screen, newWindow, openNode, trustIfAsked, mainWindow, use: (window) => (ws = window) }));
+
   await step("sound", async () => {
     await js(`document.querySelectorAll(".tab .close").forEach((b) => b.click())`);
     let from = log.length;
@@ -1030,7 +1033,7 @@ try {
       await until("menu", items);
     };
     const plus = await centre('.toolbar button[aria-label="Add"]');
-    const gear = await centre('.toolbar button[aria-label="Import and tasks"]');
+    const gear = await centre('.toolbar button[aria-label="Import, tasks and appearance"]');
     check("Menus: the plus is to the left of the gear", plus[0] < gear[0] && plus[1] === gear[1]);
     await click(...plus);
     await until("plus menu", items);
@@ -1038,7 +1041,7 @@ try {
     await shot("30-plus");
     await click(...gear);
     await until("gear menu", async () => (await items()).includes("Import"));
-    check("Menus: the gear takes over, and holds import and tasks", /^Import from Royal TS, RDM or \.rdp,Tasks(,Lock Bitwarden)?$/.test(await items()), await items());
+    check("Menus: the gear takes over, and holds import, tasks and appearance", /^Import from Royal TS, RDM or \.rdp,Tasks,Appearance(,Lock Bitwarden)?$/.test(await items()), await items());
     await shot("14-gear");
     await click(...gear);
     await until("menu to close", async () => (await items()) === "");

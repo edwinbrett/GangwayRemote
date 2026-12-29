@@ -1,12 +1,6 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#f4f7fb, #171c24);
-  --panel: light-dark(#e6edf6, #1e252f);
-  --raised: light-dark(#ffffff, #28313d);
-  --line: light-dark(#c6d2e1, #384454);
-  --text: light-dark(#18222e, #e2e9f2);
   --broadcast: light-dark(#b45309, #f0a63a);
-  --muted: light-dark(#54647a, #98a7ba);
   --accent: #076ae1;
   --on-accent: #ffffff;
   /* The accent for thin marks, which need more contrast on dark. */
@@ -15,6 +9,46 @@
   font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", -apple-system, "Noto Sans", sans-serif;
   color: var(--text);
   background: var(--bg);
+}
+:root, .theme[data-theme="harbor"] {
+  --bg: light-dark(#f4f7fb, #171c24);
+  --panel: light-dark(#e6edf6, #1e252f);
+  --raised: light-dark(#ffffff, #28313d);
+  --line: light-dark(#c6d2e1, #384454);
+  --text: light-dark(#18222e, #e2e9f2);
+  --muted: light-dark(#54647a, #98a7ba);
+}
+[data-theme="neutral"] {
+  --bg: light-dark(#f6f6f7, #1b1b1d);
+  --panel: light-dark(#eaeaec, #232326);
+  --raised: light-dark(#ffffff, #2e2e32);
+  --line: light-dark(#cdcdd2, #444449);
+  --text: light-dark(#1f1f22, #e8e8ea);
+  --muted: light-dark(#5c5c63, #a5a5ad);
+}
+[data-theme="sand"] {
+  --bg: light-dark(#faf6ef, #1f1b16);
+  --panel: light-dark(#efe8dc, #28231c);
+  --raised: light-dark(#fffdf9, #352e25);
+  --line: light-dark(#d6cab7, #4d4437);
+  --text: light-dark(#2b2419, #efe7da);
+  --muted: light-dark(#6b5e4b, #b5a78f);
+}
+[data-theme="forest"] {
+  --bg: light-dark(#f2f7f3, #151d19);
+  --panel: light-dark(#e2ece5, #1b2620);
+  --raised: light-dark(#ffffff, #26332c);
+  --line: light-dark(#bfd0c4, #38493f);
+  --text: light-dark(#17251c, #e0ebe4);
+  --muted: light-dark(#50665a, #97ac9f);
+}
+[data-theme="contrast"] {
+  --bg: light-dark(#ffffff, #000000);
+  --panel: light-dark(#ffffff, #000000);
+  --raised: light-dark(#ffffff, #0d0d0d);
+  --line: light-dark(#4a4a4a, #9a9a9a);
+  --text: light-dark(#000000, #ffffff);
+  --muted: light-dark(#2e2e2e, #d6d6d6);
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; overflow: hidden; }
@@ -59,6 +93,17 @@ aside { display: flex; flex-direction: column; min-height: 0; background: var(--
 
 .node .mark { flex: none; margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
 .node .mark[data-problem="true"] { color: var(--broadcast); }
+.kind.drawn { height: 16px; }
+.node .kind.drawn, .quick .kind.drawn, .found .kind.drawn { width: 16px; padding: 0; }
+.kind svg { display: block; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.node { position: relative; }
+.node[data-connected="true"] .kind { color: var(--accent-mark); }
+.node[data-connected="true"] .name { font-weight: 600; }
+.node .open { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
+.node .mark + .open { margin-left: 0; }
+.node .open.connected .dot { border-color: var(--accent-mark); background: var(--accent-mark); }
+.node .open.closed .dot { border-color: var(--danger); }
 .clash { margin: 0 10px 8px; border-color: var(--broadcast); text-align: left; }
 
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -147,6 +192,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .session[hidden] { display: none; }
 .surface { position: absolute; inset: 0 var(--files) 0 0; background: #11161d; }
 .surface.terminal { padding: 6px 0 0 8px; }
+[data-terminal="match"] .surface.terminal { background: var(--bg); color: var(--text); caret-color: var(--accent-mark); }
 .surface.desktop { display: grid; place-items: center; overflow: hidden; }
 .surface canvas { display: block; }
 .notice { position: absolute; left: calc((100% - var(--files)) / 2); bottom: 28px; display: flex; align-items: center; gap: 14px; width: max-content; max-width: min(560px, (100% - var(--files)) * 0.9); padding: 10px 14px; transform: translateX(-50%); border: 1px solid var(--line); border-radius: 7px; background: var(--raised); }
@@ -213,6 +259,19 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
 .segments { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; padding: 0; border: 0; }
 .segments legend { padding: 0 0 4px; }
 .segments label, dialog label.check { flex-direction: row; align-items: center; gap: 6px; }
+.themes, .accents { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 0; border: 0; }
+.themes legend, .accents legend { padding: 0 0 4px; }
+.theme { width: 131px; padding: 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); }
+.theme:has(:checked) { border-color: var(--accent-mark); box-shadow: 0 0 0 1px var(--accent-mark); }
+.theme .sample { display: flex; height: 30px; gap: 5px; padding: 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--raised); }
+.theme .sample span:first-child { width: 34%; border-radius: 2px; background: var(--line); }
+.theme .sample span:last-child { flex: 1; border-radius: 2px; background: var(--accent); }
+.theme .pick { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.theme input { margin: 0; }
+.accents input[type="radio"] { width: 24px; height: 24px; margin: 0; appearance: none; border: 2px solid var(--bg); border-radius: 50%; }
+.accents input[type="radio"]:checked, .accents .own[data-on="true"] input { box-shadow: 0 0 0 2px var(--text); }
+dialog .accents .own { flex-direction: row; align-items: center; gap: 6px; margin-left: 4px; }
+.accents input[type="color"] { width: 28px; height: 24px; padding: 1px; }
 .fingerprint { padding: 8px; border-radius: 5px; background: var(--panel); overflow-wrap: anywhere; user-select: text; }
 .row.path { align-items: flex-end; }
 .reference { overflow-wrap: anywhere; }

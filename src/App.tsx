@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
+import { AppearanceDialog } from "./AppearanceDialog";
+import { useDark } from "./appearance";
 import logoOnDark from "./assets/logo-on-dark.svg";
 import logoOnLight from "./assets/logo-on-light.svg";
 import { Editor } from "./Editor";
 import { ImportDialog, readFiles, type ReadFile } from "./ImportDialog";
 import { jumpOf } from "./jump";
+import { KindIcon } from "./KindIcon";
 import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { looksLikeAddress, parseAddress, shortAddress, type QuickKind } from "./quick";
 import { FoldersDialog } from "./FoldersDialog";
+import { describe, summarize, useSessions, type OpenSession } from "./sessions";
 import { fieldLabel, fieldValue, homeOf, rebase } from "./shared";
 import { ClashDialog, OpenSharedDialog, PersonalDialog, ShareDialog, SharedSettingsDialog, UnlockDialog } from "./SharedDialogs";
 import { hasTerminal, tasksFor } from "./tasks";
@@ -31,6 +35,19 @@ function SharedMark({ file }: { file: api.SharedFile }) {
   );
 }
 
+/** Whether it has sessions, or a closed folder does. */
+function SessionMark({ sessions, inside }: { sessions: OpenSession[]; inside: boolean }) {
+  const summary = summarize(sessions);
+  if (!summary) return null;
+  const text = describe(summary, inside);
+  return (
+    <span className={`open ${summary.state}`} title={text}>
+      {summary.open > 1 && <span aria-hidden="true">{summary.open}</span>}
+      <span className="dot" role="img" aria-label={text} />
+    </span>
+  );
+}
+
 export function App() {
   const [library, setLibrary] = useState<api.Library | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +64,9 @@ export function App() {
   const [menu, setMenu] = useState<{ node: api.Node | null; button?: "plus" | "gear"; x: number; y: number } | null>(null);
   const [taskMenu, setTaskMenu] = useState<{ node: api.Node; x: number; y: number } | null>(null);
   const [managing, setManaging] = useState(false);
+  const [styling, setStyling] = useState(false);
+  const dark = useDark();
+  const sessions = useSessions();
   const [vaultOpen, setVaultOpen] = useState(false);
   const plus = useRef<HTMLButtonElement>(null);
   const gear = useRef<HTMLButtonElement>(null);
@@ -157,6 +177,13 @@ export function App() {
   const descendants = (id: string): string[] =>
     nodes.filter((n) => n.parentId === id).flatMap((n) => [n.id, ...descendants(n.id)]);
 
+  /** Of a connection, or of all in a folder that doesn't show them. */
+  const sessionsOf = (node: api.Node) => {
+    if (!sessions.length || (node.kind === "folder" && !collapsed.has(node.id))) return [];
+    const ids = node.kind === "folder" ? descendants(node.id) : [node.id];
+    return sessions.filter((s) => ids.includes(s.node));
+  };
+
   const lostTasks = deleting ? tasks.filter((t) => t.scope && [deleting.id, ...descendants(deleting.id)].includes(t.scope)) : [];
 
   const gone = new Set(deleting ? [deleting.id, ...descendants(deleting.id)] : []);
@@ -249,7 +276,7 @@ export function App() {
               <path d="M10 3.5v13M3.5 10h13" />
             </svg>
           </button>
-          <button ref={gear} className="icon" aria-label="Import and tasks" title="Import and tasks" aria-haspopup="menu" aria-expanded={menu?.button === "gear"} onClick={() => buttonMenu("gear")}>
+          <button ref={gear} className="icon" aria-label="Import, tasks and appearance" title="Import, tasks and appearance" aria-haspopup="menu" aria-expanded={menu?.button === "gear"} onClick={() => buttonMenu("gear")}>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true">
               <circle cx="10" cy="10" r="7.6" strokeWidth="2.6" strokeDasharray="2.985 2.985" />
               <circle cx="10" cy="10" r="4.9" strokeWidth="3" />
@@ -274,7 +301,7 @@ export function App() {
             <p className="muted">Connect without saving</p>
             {address.kinds.map((kind) => (
               <button key={kind} onClick={() => quickConnect(kind)}>
-                <span className="kind">{api.badge(kind)}</span>
+                <KindIcon kind={kind} />
                 <span className="name">
                   {address.username && `${address.username}@`}
                   {address.host}
@@ -299,6 +326,7 @@ export function App() {
               aria-selected={node.id === selected}
               aria-expanded={node.kind === "folder" ? !collapsed.has(node.id) && !fileOf(node.id)?.locked : undefined}
               className={`node ${node.kind}`}
+              data-connected={node.kind !== "folder" && summarize(sessionsOf(node))?.state === "connected"}
               style={{ paddingLeft: 10 + depth * 16 }}
               title={(node.host || node.name) + (node.kind !== "folder" && jumpOf(nodes, node) ? ` through ${jumpOf(nodes, node)!.name}` : "")}
               onClick={() => {
@@ -307,9 +335,10 @@ export function App() {
               }}
               onDoubleClick={() => node.kind !== "folder" && open(node)}
             >
-              <span className="kind">{node.kind === "folder" ? (collapsed.has(node.id) || fileOf(node.id)?.locked ? "▸" : "▾") : api.badge(node.kind)}</span>
+              {node.kind === "folder" ? <span className="kind">{collapsed.has(node.id) || fileOf(node.id)?.locked ? "▸" : "▾"}</span> : <KindIcon kind={node.kind} />}
               <span className="name">{node.name}</span>
               {fileOf(node.id) && <SharedMark file={fileOf(node.id)!} />}
+              <SessionMark sessions={sessionsOf(node)} inside={node.kind === "folder"} />
             </div>
           ))}
           {rows.length === 0 && !address && <p className="muted">{filter ? "No connections match." : "No connections yet."}</p>}
@@ -339,10 +368,7 @@ export function App() {
           onTasks={() => setManaging(true)}
           onSave={({ quick, ...node }) => setEditing({ node, isNew: true })}
         >
-          <picture>
-            <source srcSet={logoOnDark} media="(prefers-color-scheme: dark)" />
-            <img className="logo" src={logoOnLight} alt="Gangway Remote" />
-          </picture>
+          <img className="logo" src={dark ? logoOnDark : logoOnLight} alt="Gangway Remote" />
           <p>{nodes.length ? "Double-click a connection to open it." : "Add your first server to get started."}</p>
           {nodes.length === 0 && (
             <button className="primary" onClick={() => create("ssh")}>
@@ -434,6 +460,9 @@ export function App() {
               <button role="menuitem" onClick={() => setManaging(true)}>
                 Tasks
               </button>
+              <button role="menuitem" onClick={() => setStyling(true)}>
+                Appearance
+              </button>
               {vaultOpen && (
                 <button role="menuitem" onClick={() => api.bitwardenLock()}>
                   Lock Bitwarden
@@ -452,6 +481,7 @@ export function App() {
           ))}
         </Menu>
       )}
+      {styling && <AppearanceDialog onClose={() => setStyling(false)} />}
       {lending && <FoldersDialog node={lending} onClose={() => setLending(null)} />}
       {managing && (
         <TasksDialog

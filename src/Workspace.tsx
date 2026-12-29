@@ -8,6 +8,7 @@ import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { SessionView, type Handle } from "./SessionView";
 import { shortAddress } from "./quick";
+import { report } from "./sessions";
 import { hasTerminal, tasksFor } from "./tasks";
 import { WebPage } from "./WebPage";
 
@@ -254,6 +255,8 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
         // Closing the window isn't a request to disconnect.
         const live = latest.current.tabs.filter((t) => t.state !== "closed");
         for (const tab of live) await send(tab.id, "main");
+        // Those that had ended go with the window.
+        report(current.label, []);
       } else {
         const others = await api.otherWindows();
         if (others) {
@@ -272,6 +275,10 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
   useEffect(() => {
     if (detached && adopted.current && state.tabs.length === 0) getCurrentWindow().destroy();
   }, [detached, state.tabs.length]);
+
+  // For the list in the main window.
+  const sessions = JSON.stringify(state.tabs.map((t) => ({ node: t.node.id, state: t.state })));
+  useEffect(() => report(getCurrentWindow().label, JSON.parse(sessions)), [sessions]);
 
   const focusedPane = layouts.panes(state.layout).find((p) => p.id === state.focused);
   const title = state.tabs.find((t) => t.id === focusedPane?.active)?.node.name;

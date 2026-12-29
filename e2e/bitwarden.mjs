@@ -103,7 +103,7 @@ export async function testBitwarden({ check, until, js, text, press, button, dia
   await closeTab();
 
   const gear = async () => {
-    await js(`document.querySelector('.toolbar button[aria-label="Import and tasks"]').click()`);
+    await js(`document.querySelector('.toolbar button[aria-label="Import, tasks and appearance"]').click()`);
     await until("gear menu", () => js(`!!document.querySelector(".menu button")`));
   };
   await gear();
