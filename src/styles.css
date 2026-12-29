@@ -94,16 +94,16 @@ aside { display: flex; flex-direction: column; min-height: 0; background: var(--
 .node .mark { flex: none; margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
 .node .mark[data-problem="true"] { color: var(--broadcast); }
 .kind.drawn { height: 16px; }
-.node .kind.drawn, .quick .kind.drawn, .found .kind.drawn { width: 16px; padding: 0; }
+.node .kind.drawn, .quick .kind.drawn, .found .kind.drawn, .recent .kind.drawn { width: 16px; padding: 0; }
 .kind svg { display: block; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .node { position: relative; }
 .node[data-connected="true"] .kind { color: var(--accent-mark); }
 .node[data-connected="true"] .name { font-weight: 600; }
-.node .open { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
+.node .open, .recent .open { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
 .node .mark + .open { margin-left: 0; }
-.node .open.connected .dot { border-color: var(--accent-mark); background: var(--accent-mark); }
-.node .open.closed .dot { border-color: var(--danger); }
+.node .open.connected .dot, .recent .open.connected .dot { border-color: var(--accent-mark); background: var(--accent-mark); }
+.node .open.closed .dot, .recent .open.closed .dot { border-color: var(--danger); }
 .clash { margin: 0 10px 8px; border-color: var(--broadcast); text-align: left; }
 
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -238,8 +238,21 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .full-bar:hover > div, .full-bar:focus-within > div, .full-bar[data-shown="true"] > div { transform: none; visibility: visible; }
 .full-bar span { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .full-bar > div { transition: none; } }
-.empty { display: flex; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; text-align: center; color: var(--muted); }
-.logo { display: block; width: min(300px, 80vw); margin-bottom: 14px; }
+.empty { display: flex; height: 100%; flex-direction: column; align-items: center; justify-content: safe center; gap: 6px; padding: 24px; overflow: auto; text-align: center; color: var(--muted); }
+.logo { display: block; flex: none; width: min(300px, 80vw); margin-bottom: 14px; }
+.recent { flex: none; width: min(460px, 100%); text-align: left; }
+.recent header { display: flex; align-items: center; justify-content: space-between; padding: 0 10px 4px; border-bottom: 1px solid var(--line); }
+.recent h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.recent header button { padding: 2px 6px; border-color: transparent; background: none; font-size: 12px; }
+.recent header button:hover { color: var(--text); }
+.recent ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.recent li button { display: flex; width: 100%; align-items: center; gap: 8px; padding: 7px 10px; border-color: transparent; background: none; color: var(--text); }
+.recent li button:hover { border-color: transparent; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.recent .kind { flex: none; width: 27px; font-size: 10px; font-weight: 600; color: var(--muted); }
+.recent .name, .recent .host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent .host { flex-shrink: 1000; min-width: 0; color: var(--muted); }
+.recent time { flex: none; margin-left: auto; color: var(--muted); font-size: 12px; }
+.recent .open + time { margin-left: 0; }
 
 dialog { width: min(480px, 92vw); max-height: 90vh; padding: 20px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; color: var(--text); background: var(--bg); }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }

@@ -87,4 +87,30 @@ export async function testLook({ check, until, js, cdp, choose, dialog, button, 
   use(mainWindow);
   await until("mark to go", async () => (await mark("anykey")) === "");
   check("List: the mark goes with the last session", true);
+
+  // The connections to open again, shown while there are no tabs.
+  const recent = () => js(`[...document.querySelectorAll(".recent li button")].map((b) => b.dataset.node)`);
+  const listed = await recent();
+  check("Recent: shown without tabs, with the last one first and only once", listed[0] === "anykey" && new Set(listed).size === listed.length && listed.length <= 5, listed.join());
+  const before = await js(`performance.timeOrigin`);
+  await cdp("Page.reload");
+  await until("recent after a reload", async () => (await js(`performance.timeOrigin`)) !== before && (await recent())[0] === "anykey");
+  check("Recent: is remembered", (await recent()).join() === listed.join() && (await js(`document.querySelector(".recent time").textContent.length > 0`)));
+  await shot("35-recent");
+  await js(`document.querySelector(".recent li button").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 500, clientY: 300 }))`);
+  await until("its menu", () => js(`[...document.querySelectorAll(".menu button")].some((b) => b.textContent === "Edit")`));
+  check("Recent: has the menu of the connection", await js(`document.getElementById("node-anykey").getAttribute("aria-selected") === "true"`));
+  await js(`[...document.querySelectorAll(".menu button")].find((b) => b.textContent === "Connect").click()`);
+  await until("shell from the menu", async () => (await trustIfAsked(), (await screen()).includes("SSH-READY")));
+  await clear();
+  await until("recent again", async () => (await recent())[0] === "anykey");
+  await js(`document.querySelector(".recent li button").click()`);
+  await until("shell from recent", async () => (await trustIfAsked(), (await screen()).includes("SSH-READY")));
+  check("Recent: a click connects, and the list makes way", (await js(`document.querySelectorAll(".tab").length`)) === 1 && (await recent()).length === 0);
+  await clear();
+  await until("recent once more", async () => (await recent())[0] === "anykey");
+  const nodes = await js(`document.querySelectorAll(".node").length`);
+  await js(`document.querySelector(".recent header button").click()`);
+  await until("recent to go", async () => (await recent()).length === 0);
+  check("Recent: can be cleared, which keeps the connections", (await js(`document.querySelectorAll(".node").length`)) === nodes && (await js(`localStorage.getItem("recent")`)) === "[]");
 }

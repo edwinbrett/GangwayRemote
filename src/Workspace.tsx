@@ -8,6 +8,7 @@ import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { SessionView, type Handle } from "./SessionView";
 import { shortAddress } from "./quick";
+import { noteOpened } from "./recent";
 import { report } from "./sessions";
 import { hasTerminal, tasksFor } from "./tasks";
 import { WebPage } from "./WebPage";
@@ -125,7 +126,11 @@ export function Workspace({ ref, detached = false, canSave, onSave, onTasks, chi
     setTimeout(() => handles.current.get(id)?.focus());
   };
 
-  const open = (node: api.Node, command?: string) => add({ id: crypto.randomUUID(), node, command, state: "connecting", version: 0 });
+  const open = (node: api.Node, command?: string) => {
+    // Those from quick connect aren't saved anywhere.
+    if (!node.quick) noteOpened(node.id);
+    add({ id: crypto.randomUUID(), node, command, state: "connecting", version: 0 });
+  };
   /** This session, or all that are broadcast to if it is one of them. */
   const alongside = (id: string) => {
     const group = latest.current.tabs.filter((t) => t.broadcast).map((t) => t.id);

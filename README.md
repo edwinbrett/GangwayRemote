@@ -188,6 +188,8 @@ Drag a tab to an edge of a session to split the window, onto another tab strip t
 
 A dot in the list marks connections with an open session, in any window: filled when connected, hollow while connecting and red once it has ended but its tab is still there. Several sessions are counted, and a closed folder shows whether anything inside it is open.
 
+With no tabs open, the main pane lists the connections you opened last. Click one to connect, or right-click it for its menu. The list is only saved on this computer, and **Clear** empties it. Addresses opened with quick connect aren't in it.
+
 **Appearance** under the gear icon has light and dark, five themes and any highlight color. It can also show connection types as text instead of icons, and give terminals the colors of the app. It applies to all windows, and is only saved on this computer.
 
 ## Build from source
@@ -200,7 +202,7 @@ npm run tauri dev      # development, with live reload
 npm run release        # setup file in src-tauri/target/release/bundle/nsis
 ```
 
-Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs e2e/speaker.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts, VNC keys and sound.
+Unit tests: `cargo test --lib` in `src-tauri`, and `node --test e2e/shared.test.mjs e2e/layout.test.mjs e2e/quick.test.mjs e2e/tasks.test.mjs e2e/broadcast.test.mjs e2e/jump.test.mjs e2e/keysyms.test.mjs e2e/speaker.test.mjs e2e/look.test.mjs e2e/recent.test.mjs` for shared folders, the pane layout, typed addresses, tasks, broadcast input, jump hosts, VNC keys, sound, themes and recent connections.
 
 End-to-end tests (Windows) drive the real window against local SSH, Telnet, RDP, VNC and web servers and stand-ins for `op`, `bw`, the SSH agent and other Windows computers. They use the clipboard and put back what was on it. Run `cargo build` in `e2e/testservers` and `e2e/fakeop`, and `npx tauri build --debug --no-bundle` here, then:
 

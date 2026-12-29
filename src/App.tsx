@@ -12,6 +12,8 @@ import { Menu } from "./Menu";
 import { Dialog } from "./PromptDialog";
 import { looksLikeAddress, parseAddress, shortAddress, type QuickKind } from "./quick";
 import { FoldersDialog } from "./FoldersDialog";
+import { useRecent } from "./recent";
+import { RecentList } from "./RecentList";
 import { describe, summarize, useSessions, type OpenSession } from "./sessions";
 import { fieldLabel, fieldValue, homeOf, rebase } from "./shared";
 import { ClashDialog, OpenSharedDialog, PersonalDialog, ShareDialog, SharedSettingsDialog, UnlockDialog } from "./SharedDialogs";
@@ -24,6 +26,7 @@ const byName = (a: api.Node, b: api.Node) =>
 
 const NO_NODES: api.Node[] = [];
 const NO_FILES: api.SharedFile[] = [];
+const RECENT_SHOWN = 5;
 
 /** How a shared folder is doing, next to its name. */
 function SharedMark({ file }: { file: api.SharedFile }) {
@@ -67,6 +70,7 @@ export function App() {
   const [styling, setStyling] = useState(false);
   const dark = useDark();
   const sessions = useSessions();
+  const opened = useRecent();
   const [vaultOpen, setVaultOpen] = useState(false);
   const plus = useRef<HTMLButtonElement>(null);
   const gear = useRef<HTMLButtonElement>(null);
@@ -92,6 +96,13 @@ export function App() {
   const fileOf = (id: string | null | undefined) => files.find((f) => f.id === id);
   /** Together with the folders that are locked, of which only the name is known. */
   const listed = useMemo(() => [...nodes, ...files.filter((f) => f.locked).map((f) => ({ ...api.newNode("folder", null), id: f.id, name: f.name }))], [nodes, files]);
+  /** Without those that were deleted, or are in a locked folder. */
+  const recent = opened
+    .flatMap(({ id, at }) => {
+      const node = nodes.find((n) => n.id === id);
+      return node ? [{ node, at }] : [];
+    })
+    .slice(0, RECENT_SHOWN);
   const clashes = files.reduce((n, f) => n + f.clashes.length, 0);
   const selectedNode = listed.find((n) => n.id === selected);
 
@@ -369,7 +380,19 @@ export function App() {
           onSave={({ quick, ...node }) => setEditing({ node, isNew: true })}
         >
           <img className="logo" src={dark ? logoOnDark : logoOnLight} alt="Gangway Remote" />
-          <p>{nodes.length ? "Double-click a connection to open it." : "Add your first server to get started."}</p>
+          {recent.length > 0 ? (
+            <RecentList
+              items={recent}
+              mark={(node) => <SessionMark sessions={sessionsOf(node)} inside={false} />}
+              onOpen={open}
+              onMenu={(node, x, y) => {
+                setSelected(node.id);
+                setMenu({ node, x, y });
+              }}
+            />
+          ) : (
+            <p>{nodes.length ? "Double-click a connection to open it." : "Add your first server to get started."}</p>
+          )}
           {nodes.length === 0 && (
             <button className="primary" onClick={() => create("ssh")}>
               New connection
